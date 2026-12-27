@@ -2,10 +2,12 @@
 #pragma once
 
 #include <QWidget>
+#include <QSet>
 #include <functional>
 #include <array>
 
 class InkButton;
+class QToolButton;
 class PageViewAnnotator;
 class QAction;
 class KActionCollection;
@@ -38,6 +40,16 @@ protected:
 
 private:
     void editPens();
+    void editToolbar();
+    void loadLayout();
+    QAction *findAction(const QString &key) const;
+    void updateFileBar();
+    void setFileBarCollapsed(bool collapsed);
+    QWidget *m_fileBar = nullptr;
+    QToolButton *m_expandFiles = nullptr;
+    InkButton *m_more = nullptr;
+    QList<InkButton *> m_defaults;
+    QSet<InkButton *> m_hidden;
     void openMenu(InkButton *button, const QString &section);
     KActionCollection *m_actions;
     void togglePanel(InkButton *anchor);

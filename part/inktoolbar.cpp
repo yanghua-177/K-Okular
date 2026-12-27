@@ -24,13 +24,17 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QToolBar>
+#include <QToolButton>
+#include <QListWidget>
+#include <QCheckBox>
+#include <QStyle>
 #include <QTimer>
 #include <KHamburgerMenu>
 #include <KXmlGuiWindow>
 
 namespace
 {
-enum class Item { Grip, Previous, PageNumber, Next, More, Notes, Options, Poly, Select, Hand, Settings, Pen, Erase, Color, Width, Undo, Redo, Highlight, Underline, Arrow, Box, Shapes, Line, Oval, Strike, Wave, EraseMode, Radius, Include, Minus, Plus, Fit, Full, Single, Facing, Turn, Rotate, Fold };
+enum class Item { Grip, Shortcut, Previous, PageNumber, Next, More, Notes, Options, Poly, Select, Hand, Settings, Pen, Erase, Color, Width, Undo, Redo, Highlight, Underline, Arrow, Box, Shapes, Line, Oval, Strike, Wave, EraseMode, Radius, Include, Minus, Plus, Fit, Full, Single, Facing, Turn, Rotate, Fold };
 constexpr int cell = 42;
 constexpr int padding = 12;
 constexpr int gripWidth = 28;
@@ -92,6 +96,11 @@ protected:
             p.setBrush(Qt::NoBrush);
         }
         switch (kind) {
+        case Item::Shortcut:
+            if (command) {
+                command->icon().paint(&p, QRect(-10, -10, 20, 20));
+            }
+            break;
         case Item::Previous:
         case Item::Next:
             if (property("vertical").toBool()) {
@@ -569,8 +578,34 @@ InkToolbar::InkToolbar(QWidget *viewport, PageViewAnnotator *annotator, QAction 
     navigation(Item::Previous, QStringLiteral("go_previous"), zh ? QStringLiteral("上一页") : i18n("Previous Page"));
     m_pageNumber = navigation(Item::PageNumber, QStringLiteral("go_goto_page"), zh ? QStringLiteral("跳转到页面") : i18n("Go to Page"));
     navigation(Item::Next, QStringLiteral("go_next"), zh ? QStringLiteral("下一页") : i18n("Next Page"));
-    auto *more = add(Item::More, QStringLiteral("inkMore"), zh ? QStringLiteral("文件、导航和设置") : i18n("File, navigation and settings"));
-    connect(more,&QAbstractButton::clicked,this,[this,more] { openMenu(more,QStringLiteral("more")); });
+    for (const char *key : {"bookmark_add", "annotation_favorites", "edit_find", "show_leftpanel"}) {
+        const QString name = QString::fromLatin1(key);
+        auto *action = actions->action(name);
+        if (!action) {
+            continue;
+        }
+        auto *button = add(Item::Shortcut, name, action->iconText());
+        button->command = action;
+        const auto sync = [button, action] {
+            button->setEnabled(action->isEnabled());
+            button->setToolTip(action->iconText());
+            button->setAccessibleName(button->toolTip());
+            button->selected = action->isChecked();
+            button->update();
+        };
+        connect(action, &QAction::changed, button, sync);
+        connect(button, &QAbstractButton::clicked, this, [this, button, action] {
+            if (action->menu()) {
+                openMenu(button, QStringLiteral("favorites"));
+            } else {
+                action->trigger();
+            }
+        });
+        sync();
+    }
+    m_defaults = m_buttons.mid(1);
+    m_more = add(Item::More, QStringLiteral("inkMore"), zh ? QStringLiteral("文件、导航和设置") : i18n("File, navigation and settings"));
+    connect(m_more,&QAbstractButton::clicked,this,[this] { openMenu(m_more,QStringLiteral("more")); });
     m_collapsed = toolbarConfig().readEntry("Collapsed", false);
     m_vertical = toolbarConfig().readEntry("Vertical", false);
     m_position = m_vertical ? toolbarConfig().readEntry("VerticalPosition", QPointF(1, 0.5))
@@ -602,6 +637,7 @@ InkToolbar::InkToolbar(QWidget *viewport, PageViewAnnotator *annotator, QAction 
     }
     viewport->installEventFilter(this);
     installEventFilter(this);
+    loadLayout();
     arrange();
     refresh();
 }
@@ -698,9 +734,8 @@ void InkToolbar::arrange()
     m_fold->setAccessibleName(m_fold->toolTip());
     // Keep related controls together when the long axis is too short.
     QList<QList<InkButton *>> lines(1);
-    const bool split = !m_collapsed && available < (m_buttons.size() - 1) * 34 + gripWidth + 3 * gap;
     for (auto *b : std::as_const(m_buttons)) {
-        const bool visible = !m_collapsed || b == m_fold || b == m_grip;
+        const bool visible = m_collapsed ? (b == m_fold || b == m_grip) : !m_hidden.contains(b);
         if (b->kind == Item::Previous || b->kind == Item::Next) {
             b->setProperty("vertical", m_vertical);
             b->update();
@@ -708,9 +743,6 @@ void InkToolbar::arrange()
         b->setVisible(visible);
         if (!visible) {
             continue;
-        }
-        if (split && b->kind == Item::Undo) {
-            lines.append(QList<InkButton *>());
         }
         lines.last().append(b);
     }
@@ -737,6 +769,22 @@ void InkToolbar::arrange()
         }
         return extent;
     };
+    // Balance narrow layouts even when the user moves or unpins Undo.
+    const auto visibleButtons = lines.takeFirst();
+    for (int rows = 1; rows <= visibleButtons.size(); ++rows) {
+        lines.clear();
+        bool fits = true;
+        int start = 0;
+        for (int row = 0; row < rows; ++row) {
+            const int end = ((row + 1) * visibleButtons.size() + rows - 1) / rows;
+            lines.append(visibleButtons.mid(start, end - start));
+            fits = fits && length(lines.last(), 34) <= available;
+            start = end;
+        }
+        if (fits) {
+            break;
+        }
+    }
     int unit = cell;
     int longest = 0;
     do {
@@ -786,12 +834,19 @@ bool InkToolbar::eventFilter(QObject *obj, QEvent *e)
     }
     if (obj == this && e->type() == QEvent::Hide) {
         closePanel();
+        if (m_fileBar && isHidden()) {
+            m_fileBar->hide();
+            m_expandFiles->hide();
+        }
     }
     if (obj == parentWidget()) {
         if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::TabletPress || e->type() == QEvent::TouchBegin) {
             closePanel();
         }
         if (e->type() == QEvent::Resize) {
+            if (m_expandFiles) {
+                m_expandFiles->move(qMax(0, parentWidget()->width() - m_expandFiles->width() - 6), 0);
+            }
             arrange();
         }
         return false;
@@ -1071,7 +1126,7 @@ void InkToolbar::placePanel()
     const QSize size(extent + padding, cross + cell + padding);
     m_panel->resize(m_vertical ? size.transposed() : size);
     const auto room = parentWidget()->size() - m_panel->size();
-    const QPoint center = pos() + m_anchor->geometry().center();
+    const QPoint center = pos() + (m_hidden.contains(m_anchor) ? m_more : m_anchor)->geometry().center();
     int px = center.x() - m_panel->width() / 2;
     int py = center.y() - m_panel->height() / 2;
     if (m_vertical) {
@@ -1088,6 +1143,9 @@ void InkToolbar::syncLegacyBars()
     if (!isVisible()) {
         return;
     }
+    loadLayout();
+    arrange();
+    updateFileBar();
     const bool legacy = toolbarConfig().readEntry("LegacyBars",false);
     for (auto *bar : window()->findChildren<QToolBar *>()) {
         const auto name = bar->objectName();
@@ -1103,20 +1161,9 @@ void InkToolbar::openMenu(InkButton *button, const QString &section)
     auto *menu = new QMenu(this);
     menu->setObjectName(section + QStringLiteral("Menu"));
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    const auto find = [this](const QString &key) {
-        if (auto *a = m_actions->action(key)) {
-            return a;
-        }
-        if (auto *shell = qobject_cast<KXmlGuiWindow *>(window())) {
-            if (auto *a = shell->actionCollection()->action(key)) {
-                return a;
-            }
-        }
-        return window()->findChild<QAction *>(key);
-    };
     const auto add = [&](const char *id) {
         const auto key = QString::fromLatin1(id);
-        auto *a = find(key);
+        auto *a = findAction(key);
         if (!a) {
             return;
         }
@@ -1151,15 +1198,34 @@ void InkToolbar::openMenu(InkButton *button, const QString &section)
         add("annotation_favorites");
     };
     if (section == QLatin1String("more")) {
-        for (const char *key : {"file_open","file_open_recent","file_save","file_save_as","file_print"}) {
-            add(key);
+        for (auto *tool : std::as_const(m_buttons)) {
+            if (!m_hidden.contains(tool)) {
+                continue;
+            }
+            if (tool->kind == Item::Shortcut) {
+                add(tool->objectName().toLatin1().constData());
+                continue;
+            }
+            auto *entry = menu->addAction(tool->toolTip());
+            entry->setObjectName(tool->objectName());
+            entry->setEnabled(tool->isEnabled());
+            if (tool->selected) {
+                entry->setCheckable(true);
+                entry->setChecked(true);
+            }
+            connect(entry, &QAction::triggered, tool, &QAbstractButton::click);
         }
-        menu->addSeparator();
-        add("edit_find");
-        add("show_leftpanel");
-        add("go_goto_page");
-        add("bookmark_add");
-        add("annotation_favorites");
+        if (!m_hidden.isEmpty()) {
+            menu->addSeparator();
+        }
+        auto *customize = menu->addAction(zh ? QStringLiteral("自定义工具栏…") : i18n("Customize Toolbar…"), this, &InkToolbar::editToolbar);
+        customize->setObjectName(QStringLiteral("customizeInkToolbar"));
+        if (!m_fileBar || !m_fileBar->isVisible()) {
+            menu->addSeparator();
+            for (const char *key : {"file_open","file_open_recent","file_save","file_save_as","file_print"}) {
+                add(key);
+            }
+        }
         menu->addSeparator();
         menu->addAction(zh ? QStringLiteral("常用笔设置…") : i18n("Favorite pens…"),this,&InkToolbar::editPens);
         add("options_configure");
@@ -1181,10 +1247,12 @@ void InkToolbar::openMenu(InkButton *button, const QString &section)
                 }
             }
         }
-        if (auto *hamburger = qobject_cast<KHamburgerMenu *>(find(QStringLiteral("hamburger_menu")))) {
+        if (auto *hamburger = qobject_cast<KHamburgerMenu *>(findAction(QStringLiteral("hamburger_menu")))) {
             hamburger->addToMenu(menu);
         }
         all->menuAction()->setVisible(!all->isEmpty());
+    } else if (section == QLatin1String("favorites")) {
+        menu->addActions(button->command->menu()->actions());
     } else if (section == QLatin1String("readingOptions")) {
         if (pageInfo) {
             menu->addSection(pageInfo());
@@ -1215,6 +1283,9 @@ void InkToolbar::openMenu(InkButton *button, const QString &section)
         }
         properties();
     }
+    if (m_hidden.contains(button)) {
+        button = m_more;
+    }
     const auto anchor = button->mapToGlobal(QPoint());
     const QSize extent = menu->sizeHint();
     QPoint at = anchor;
@@ -1224,4 +1295,209 @@ void InkToolbar::openMenu(InkButton *button, const QString &section)
         at.ry() += y() > parentWidget()->height()/2 ? -extent.height() : button->height();
     }
     menu->popup(at);
+}
+
+void InkToolbar::loadLayout()
+{
+    auto config = toolbarConfig();
+    const auto order = config.readEntry("ToolOrder", QStringList());
+    const auto hidden = config.readEntry("HiddenTools", QStringList());
+    QList<InkButton *> remaining = m_defaults;
+    m_buttons = {m_grip};
+    m_hidden.clear();
+    for (const auto &id : order) {
+        for (int i = 0; i < remaining.size(); ++i) {
+            if (remaining.at(i)->objectName() == id) {
+                m_buttons.append(remaining.takeAt(i));
+                break;
+            }
+        }
+    }
+    m_buttons.append(remaining);
+    for (auto *button : std::as_const(m_defaults)) {
+        if (hidden.contains(button->objectName()) || (button->kind == Item::Shortcut && !order.contains(button->objectName()))) {
+            m_hidden.insert(button);
+        }
+    }
+    m_buttons << m_more << m_rotate << m_fold;
+}
+
+void InkToolbar::editToolbar()
+{
+    closePanel();
+    const bool zh = QLocale().language() == QLocale::Chinese;
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("inkLayoutDialog"));
+    dialog.setWindowTitle(zh ? QStringLiteral("自定义工具栏") : i18n("Customize Toolbar"));
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(18, 16, 18, 16);
+    layout->setSpacing(10);
+    auto *hint = new QLabel(zh ? QStringLiteral("勾选的工具常驻浮动栏，其余放入“更多”。拖动列表项可调整顺序。")
+                               : i18n("Check tools to keep them on the floating toolbar. Other tools appear in More. Drag rows to reorder."));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto *list = new QListWidget;
+    list->setObjectName(QStringLiteral("inkToolOrder"));
+    list->setDragDropMode(QAbstractItemView::InternalMove);
+    list->setDefaultDropAction(Qt::MoveAction);
+    list->setAlternatingRowColors(true);
+    layout->addWidget(list);
+    const auto populate = [&](const QList<InkButton *> &tools, bool reset) {
+        list->clear();
+        for (auto *tool : tools) {
+            if (!m_defaults.contains(tool)) {
+                continue;
+            }
+            QString title = tool->toolTip();
+            if (tool == m_pageNumber) {
+                title = zh ? QStringLiteral("页码与跳转") : i18n("Page number and jump");
+            } else if (tool->kind == Item::Undo || tool->kind == Item::Redo) {
+                title = tool->kind == Item::Undo ? (zh ? QStringLiteral("撤销") : i18n("Undo")) : (zh ? QStringLiteral("重做") : i18n("Redo"));
+            }
+            auto *item = new QListWidgetItem(title, list);
+            item->setData(Qt::UserRole, tool->objectName());
+            const bool checked = reset ? tool->kind != Item::Shortcut : !m_hidden.contains(tool);
+            item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+            item->setFlags(item->flags() & ~Qt::ItemIsDropEnabled);
+            item->setSizeHint(QSize(0, qMax(32, list->fontMetrics().height() + 12)));
+        }
+        list->setCurrentRow(0);
+    };
+    populate(m_buttons, false);
+    auto *row = new QHBoxLayout;
+    for (int delta : {-1, 1}) {
+        auto *move = new QPushButton(delta < 0 ? (zh ? QStringLiteral("上移") : i18n("Move up")) : (zh ? QStringLiteral("下移") : i18n("Move down")));
+        move->setObjectName(delta < 0 ? QStringLiteral("moveToolUp") : QStringLiteral("moveToolDown"));
+        connect(move, &QPushButton::clicked, list, [list, delta] {
+            const int current = list->currentRow();
+            const int next = current + delta;
+            if (current >= 0 && next >= 0 && next < list->count()) {
+                list->insertItem(next, list->takeItem(current));
+                list->setCurrentRow(next);
+            }
+        });
+        row->addWidget(move);
+    }
+    row->addStretch();
+    auto *reset = new QPushButton(zh ? QStringLiteral("恢复默认") : i18n("Restore Defaults"));
+    reset->setObjectName(QStringLiteral("resetInkLayout"));
+    row->addWidget(reset);
+    layout->addLayout(row);
+    auto *showFiles = new QCheckBox(zh ? QStringLiteral("显示顶部文件栏") : i18n("Show top file toolbar"));
+    showFiles->setChecked(!toolbarConfig().readEntry("FileBarCollapsed", false));
+    showFiles->setEnabled(!toolbarConfig().readEntry("LegacyBars", false));
+    layout->addWidget(showFiles);
+    connect(reset, &QPushButton::clicked, &dialog, [&] {
+        populate(m_defaults, true);
+        showFiles->setChecked(true);
+    });
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.resize(440, 690);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    QStringList order, hidden;
+    for (int i = 0; i < list->count(); ++i) {
+        auto *item = list->item(i);
+        order << item->data(Qt::UserRole).toString();
+        if (item->checkState() == Qt::Unchecked) {
+            hidden << order.last();
+        }
+    }
+    auto config = toolbarConfig();
+    config.writeEntry("ToolOrder", order);
+    config.writeEntry("HiddenTools", hidden);
+    config.writeEntry("FileBarCollapsed", !showFiles->isChecked());
+    config.sync();
+    syncLegacyBars();
+}
+
+QAction *InkToolbar::findAction(const QString &key) const
+{
+    if (auto *action = m_actions->action(key)) {
+        return action;
+    }
+    if (auto *shell = qobject_cast<KXmlGuiWindow *>(window())) {
+        if (auto *action = shell->actionCollection()->action(key)) {
+            return action;
+        }
+    }
+    return window()->findChild<QAction *>(key);
+}
+
+void InkToolbar::setFileBarCollapsed(bool collapsed)
+{
+    auto config = toolbarConfig();
+    config.writeEntry("FileBarCollapsed", collapsed);
+    config.sync();
+    updateFileBar();
+}
+
+void InkToolbar::updateFileBar()
+{
+    if (!m_fileBar) {
+        auto *pageView = parentWidget()->parentWidget();
+        auto *container = pageView->parentWidget();
+        auto *layout = container ? qobject_cast<QVBoxLayout *>(container->layout()) : nullptr;
+        if (!layout || layout->indexOf(pageView) < 0) {
+            return;
+        }
+        const bool zh = QLocale().language() == QLocale::Chinese;
+        m_fileBar = new QWidget(container);
+        m_fileBar->setObjectName(QStringLiteral("inkFileBar"));
+        auto *row = new QHBoxLayout(m_fileBar);
+        row->setContentsMargins(4, 1, 6, 1);
+        row->setSpacing(4);
+        auto *bar = new QToolBar(m_fileBar);
+        bar->setObjectName(QStringLiteral("inkFileActions"));
+        bar->setIconSize(QSize(20, 20));
+        bar->setMovable(false);
+        bar->setFloatable(false);
+        bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        row->addWidget(bar);
+        for (const char *id : {"file_open", "file_open_recent", "file_save", "file_save_as", "file_print", "", "edit_find", "show_leftpanel", "bookmark_add", "", "view_zoom_out", "view_zoom_in", "view_fit_to_width", "view_fit_to_page"}) {
+            if (!*id) {
+                bar->addSeparator();
+            } else if (auto *action = findAction(QString::fromLatin1(id))) {
+                bar->addAction(action);
+                if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(action)); button && action->menu()) {
+                    button->setPopupMode(QToolButton::InstantPopup);
+                }
+            }
+        }
+        auto *settings = new QToolButton;
+        settings->setObjectName(QStringLiteral("inkHeaderSettings"));
+        settings->setIcon(QIcon::fromTheme(QStringLiteral("configure-toolbars"), QIcon::fromTheme(QStringLiteral("configure"))));
+        settings->setToolTip(zh ? QStringLiteral("自定义工具栏") : i18n("Customize Toolbar"));
+        settings->setAutoRaise(true);
+        row->addWidget(settings);
+        connect(settings, &QToolButton::clicked, this, &InkToolbar::editToolbar);
+        auto *collapse = new QToolButton;
+        collapse->setObjectName(QStringLiteral("inkCollapseFiles"));
+        collapse->setArrowType(Qt::UpArrow);
+        collapse->setToolTip(zh ? QStringLiteral("收起文件栏") : i18n("Collapse file toolbar"));
+        collapse->setAutoRaise(true);
+        collapse->setFixedSize(32, 30);
+        row->addWidget(collapse);
+        connect(collapse, &QToolButton::clicked, this, [this] { setFileBarCollapsed(true); });
+        m_expandFiles = new QToolButton(parentWidget());
+        m_expandFiles->setObjectName(QStringLiteral("inkExpandFiles"));
+        m_expandFiles->setArrowType(Qt::DownArrow);
+        m_expandFiles->setToolTip(zh ? QStringLiteral("展开文件栏") : i18n("Expand file toolbar"));
+        m_expandFiles->setFixedSize(32, 24);
+        m_expandFiles->setCursor(Qt::PointingHandCursor);
+        m_expandFiles->setAttribute(Qt::WA_NoMousePropagation);
+        connect(m_expandFiles, &QToolButton::clicked, this, [this] { setFileBarCollapsed(false); });
+        layout->insertWidget(layout->indexOf(pageView), m_fileBar);
+    }
+    const auto config = toolbarConfig();
+    const bool legacy = config.readEntry("LegacyBars", false);
+    const bool collapsed = config.readEntry("FileBarCollapsed", false);
+    m_fileBar->setVisible(!legacy && !collapsed);
+    m_expandFiles->setVisible(!legacy && collapsed);
+    m_expandFiles->move(qMax(0, parentWidget()->width() - m_expandFiles->width() - 6), 0);
+    m_expandFiles->raise();
 }
