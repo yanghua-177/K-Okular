@@ -30,7 +30,9 @@
 #include <QGestureEvent>
 #include <QImage>
 #include <QInputDialog>
+#include <QLineF>
 #include <QLoggingCategory>
+#include <QPolygonF>
 #include <QMenu>
 #include <QMimeData>
 #include <QMimeDatabase>
@@ -435,6 +437,10 @@ public:
     // Keep track of whether tablet pen is currently pressed down
     bool penDown = false;
     bool temporaryInk = false;
+    int erasePage = -1;
+    QRect eraseGeometry;
+    QPolygonF erasePath;
+    void finishErase();
 
     // Keep track of mouse over link object
     const Okular::ObjectRect *mouseOverLinkObject = nullptr;
@@ -1379,6 +1385,8 @@ void PageView::createAnnotationsVideoWidgets(PageViewItem *item, const QList<Oku
 // BEGIN DocumentObserver inherited methods
 void PageView::notifySetup(const QList<Okular::Page *> &pageSet, int setupFlags)
 {
+    d->erasePage = -1;
+    d->erasePath.clear();
     hideLinkPreview();
 
     bool documentChanged = setupFlags & Okular::DocumentObserver::DocumentChanged;
@@ -1966,6 +1974,10 @@ void PageView::setCapability(ViewCapability capability, const QVariant &option)
 // BEGIN widget events
 bool PageView::event(QEvent *event)
 {
+    if (event->type() == QEvent::WindowDeactivate) {
+        d->erasePage = -1;
+        d->erasePath.clear();
+    }
     if (event->type() == QEvent::WindowDeactivate && d->temporaryInk) {
         d->penDown = false;
         d->annotator->detachAnnotation();
@@ -2431,11 +2443,98 @@ void PageView::inputMethodEvent(QInputMethodEvent *e)
     Q_UNUSED(e)
 }
 
+// Commit on release so a single Undo restores the whole gesture.
+void PageViewPrivate::finishErase()
+{
+    const int pageNumber = erasePage;
+    erasePage = -1;
+    QPolygonF path;
+    path.swap(erasePath);
+    const auto *page = document->page(pageNumber);
+    if (!page || path.isEmpty() || !document->isAllowed(Okular::AllowNotes)) {
+        return;
+    }
+
+    const int width = eraseGeometry.width();
+    const int height = eraseGeometry.height();
+    path.translate(-eraseGeometry.topLeft());
+    constexpr int radius = 6; // logical pixels
+    const QRectF sweep = path.boundingRect().adjusted(-radius, -radius, radius, radius);
+    QList<Okular::Annotation *> hits;
+    for (const auto *rect : page->objectRects()) {
+        if (rect->objectType() != Okular::ObjectRect::OAnnotation || !sweep.intersects(rect->boundingRect(width, height))) {
+            continue;
+        }
+        auto *ann = static_cast<const Okular::AnnotationObjectRect *>(rect)->annotation();
+        if (!ann || ann->subType() != Okular::Annotation::AInk || (ann->flags() & Okular::Annotation::Hidden) || !document->canRemovePageAnnotation(ann)) {
+            continue;
+        }
+
+        // Bounding boxes alone would also erase hollow shapes. Test the actual stroke.
+        QPointF previous = path.first();
+        for (const QPointF &point : path) {
+            const QLineF segment(previous, point);
+            const int steps = qMax(1, qCeil(segment.length() / (radius / 2)));
+            for (int i = 1; i <= steps; ++i) {
+                const QPointF local = segment.pointAt(double(i) / steps);
+                if (rect->distanceSqr(local.x() / width, local.y() / height, width, height) <= radius * radius) {
+                    hits.append(ann);
+                    break;
+                }
+            }
+            if (!hits.isEmpty() && hits.last() == ann) {
+                break;
+            }
+            previous = point;
+        }
+    }
+    if (!hits.isEmpty()) {
+        document->removePageAnnotations(pageNumber, hits);
+    }
+}
+
 void PageView::tabletEvent(QTabletEvent *e)
 {
     // Ignore tablet events that we don't care about
     if (!(e->type() == QEvent::TabletPress || e->type() == QEvent::TabletRelease || e->type() == QEvent::TabletMove)) {
         e->ignore();
+        return;
+    }
+
+    // A barrel button can be pressed in proximity. Only the tip starts an erase gesture.
+    const auto buttons = e->buttons();
+    const bool tip = buttons.testFlag(Qt::LeftButton);
+    const bool barrel = buttons.testFlag(Qt::RightButton) || buttons.testFlag(Qt::MiddleButton);
+    const bool eraser = e->pointerType() == QPointingDevice::PointerType::Eraser;
+    const bool pen = e->pointerType() == QPointingDevice::PointerType::Pen;
+    if (d->erasePage >= 0) {
+        e->accept();
+        if (tip && (barrel || eraser) && e->type() != QEvent::TabletRelease) {
+            const QPointF pos = contentAreaPoint(e->position());
+            const auto *item = pickItemOnPoint(pos.x(), pos.y());
+            if (item && item->pageNumber() == d->erasePage && item->uncroppedGeometry() == d->eraseGeometry) {
+                d->erasePath.append(pos);
+            } else {
+                d->erasePage = -1;
+                d->erasePath.clear();
+            }
+            return;
+        }
+
+        d->finishErase();
+        return;
+    }
+    if (((pen && barrel) || eraser) && d->annotator && !d->annotator->active() && d->aMouseNormal && d->aMouseNormal->isChecked()) {
+        e->accept();
+        if (tip && e->type() != QEvent::TabletRelease && d->document->isAllowed(Okular::AllowNotes)) {
+            const QPointF pos = contentAreaPoint(e->position());
+            const auto *item = pickItemOnPoint(pos.x(), pos.y());
+            if (item && item->uncroppedGeometry().isValid()) {
+                d->erasePage = item->pageNumber();
+                d->eraseGeometry = item->uncroppedGeometry();
+                d->erasePath = {pos};
+            }
+        }
         return;
     }
 
@@ -3703,7 +3802,7 @@ void PageView::wheelEvent(QWheelEvent *e)
 bool PageView::viewportEvent(QEvent *e)
 {
     // Mouse events synthesized from touch must never extend the stylus stroke.
-    if (d->temporaryInk && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove
+    if ((d->temporaryInk || d->erasePage >= 0) && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove
                             || e->type() == QEvent::MouseButtonRelease || e->type() == QEvent::MouseButtonDblClick)) {
         e->accept();
         return true;
