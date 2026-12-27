@@ -15,6 +15,7 @@
 // local includes
 #include "core/annotations.h"
 #include "core/page.h"
+#include "settings.h"
 #include <algorithm>
 #include <cmath>
 
@@ -118,6 +119,8 @@ QRect SmoothPathEngine::event(EventType type, Button button, Modifiers modifiers
             points.clear();
             widths.clear();
             blockBounds.clear();
+            sensitivity = Okular::Settings::penSensitivity() / 100.0;
+            roundness = Okular::Settings::penRoundness() / 100.0;
             pageWidth = page->width();
             pageHeight = page->height();
             totalRect = Okular::NormalizedRect(nX, nY, nX, nY);
@@ -126,30 +129,54 @@ QRect SmoothPathEngine::event(EventType type, Button button, Modifiers modifiers
         }
 
         const double base = qMax(0.1, m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toDouble());
-        const int pad = qCeil(base * xScale / pageWidth) + 3;
+        const int firstChanged = qMax(0, int(points.size()) - 2);
+        const int pad = qCeil(1.5 * base * xScale / pageWidth) + 3;
         const QPointF current(nX * xScale, nY * yScale);
         QRectF dirty(current, QSizeF(1, 1));
-        const double target = base * (0.48 + 1.22 * modifiers.pressure);
-        // The tip follows the newest sample immediately. Only smooth the previous
-        // vertex, and preserve deliberate corners and both stroke endpoints.
+        // At 100% retain the original curve. Above that, increase both the
+        // range and the response to light pressure without saturating early.
+        const double extra = qMax(0.0, sensitivity - 1.0);
+        const double response = std::pow(modifiers.pressure, 1.0 / (1.0 + 0.65 * extra));
+        const double target = base * (1.0 + qMin(1.0, sensitivity) * (0.48 - 0.12 * extra + (1.22 + 1.05 * extra) * response - 1.0));
         if (!points.isEmpty()) {
-            const auto &prev = points.constLast();
+            const auto prev = points.constLast();
             const QPointF b(prev.x * xScale, prev.y * yScale);
             dirty |= QRectF(b, QSizeF(1, 1));
-            if (points.size() >= 2 && current != b) {
-                const auto &prior = points.at(points.size() - 2);
+            // A zero-pressure release sometimes reports the first hover coordinate.
+            // Do not extend a finished stroke toward the next character.
+            const bool useEnd = type != Release || modifiers.pressure > 0 || QLineF(b, current).length() <= 2.0;
+            if (roundness > 0 && useEnd && points.size() >= 2 && current != b) {
+                const auto prior = points.at(points.size() - 2);
                 const QPointF a(prior.x * xScale, prior.y * yScale);
                 const QPointF ab = b - a, bc = current - b;
-                const double product = std::hypot(ab.x(), ab.y()) * std::hypot(bc.x(), bc.y());
-                if (product > 0 && QPointF::dotProduct(ab, bc) > 0.25 * product) {
-                    const QPointF shift = (bc - ab) * 0.18;
-                    const QPointF smooth = b + shift / qMax(1.0, std::hypot(shift.x(), shift.y()) / 1.5);
-                    points.last() = Okular::NormalizedPoint(smooth.x() / xScale, smooth.y() / yScale);
+                const double lenA = std::hypot(ab.x(), ab.y()), lenB = std::hypot(bc.x(), bc.y());
+                const double cosine = QPointF::dotProduct(ab, bc) / qMax(1e-8, lenA * lenB);
+                if (lenA > 0.05 && lenB > 0.05 && cosine < 0.998) {
                     dirty |= QRectF(a, QSizeF(1, 1));
+                    const double cut = roundness * qMin(6.0, 0.48 * qMin(lenA, lenB));
+                    const QPointF start = b - ab * (cut / lenA);
+                    const QPointF end = b + bc * (cut / lenB);
+                    const double width = widths.last();
+                    if (cosine > 0.65 || cut < 0.4) {
+                        const QPointF smooth = cosine > 0.65 ? b + (start + end - 2 * b) * 0.55 : (start + 2 * b + end) / 4;
+                        points.last() = Okular::NormalizedPoint(smooth.x() / xScale, smooth.y() / yScale);
+                    } else {
+                        // Round the corner locally while leaving the current tip at full speed.
+                        points.last() = Okular::NormalizedPoint(start.x() / xScale, start.y() / yScale);
+                        for (int step = 1; step <= 4; ++step) {
+                            const double t = step * 0.25;
+                            const QPointF pt = (1 - t) * (1 - t) * start + 2 * t * (1 - t) * b + t * t * end;
+                            points.append(Okular::NormalizedPoint(pt.x() / xScale, pt.y() / yScale));
+                            widths.append(width);
+                        }
+                    }
                 }
             }
             if (type == Release) {
-                if (current != b) {
+                if (!useEnd) {
+                    nX = prev.x;
+                    nY = prev.y;
+                } else if (current != b) {
                     points.append(Okular::NormalizedPoint(nX, nY));
                     widths.append(double(widths.constLast()));
                 }
@@ -175,14 +202,12 @@ QRect SmoothPathEngine::event(EventType type, Button button, Modifiers modifiers
         totalRect.top = qMin(totalRect.top, nY);
         totalRect.bottom = qMax(totalRect.bottom, nY);
         // Index blocks in normalized coordinates for clipped, zoom-independent repainting.
-        const int block = (points.size() - 1) / blockSize;
-        if (block == blockBounds.size()) {
-            blockBounds.append(QRectF());
-        }
         const QRectF bounds(dirty.x() / xScale, dirty.y() / yScale, dirty.width() / xScale, dirty.height() / yScale);
-        blockBounds[block] |= bounds;
-        if (block > 0 && (points.size() - 1) % blockSize == 0) {
-            blockBounds[block - 1] |= bounds;
+        for (int block = firstChanged / blockSize; block <= (points.size() - 1) / blockSize; ++block) {
+            if (block == blockBounds.size()) {
+                blockBounds.append(QRectF());
+            }
+            blockBounds[block] |= bounds;
         }
         const QRect region = type == Release ? totalRect.geometry(int(xScale), int(yScale)) : dirty.toAlignedRect();
         return region.adjusted(-pad, -pad, pad, pad);
@@ -240,7 +265,7 @@ void SmoothPathEngine::paint(QPainter *painter, double xScale, double yScale, co
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setOpacity(opacity);
         const double scale = xScale / pageWidth;
-        const double margin = 2 + scale * m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toDouble();
+        const double margin = 2 + 1.5 * scale * m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toDouble();
         const QRectF clip((clipRect.x() - margin) / xScale, (clipRect.y() - margin) / yScale,
                           (clipRect.width() + 2 * margin) / xScale, (clipRect.height() + 2 * margin) / yScale);
         const QColor color = m_annotElement.hasAttribute(QStringLiteral("color")) ? QColor(m_annotElement.attribute(QStringLiteral("color"))) : m_engineColor;
@@ -318,7 +343,22 @@ void SmoothPathEngine::savePressurePaths(Okular::InkAnnotation *ink)
         paths << left << right;
     }
     ink->style().setWidth(narrow);
-    ink->setInkPaths(paths);
+    // PDF viewers may use miter joins. Split sharp reversals inside the same
+    // annotation, so even a very tight hook cannot produce a long projecting tip.
+    QList<QList<Okular::NormalizedPoint>> rounded;
+    for (const auto &path : std::as_const(paths)) {
+        int first = 0;
+        for (int i = 1; i + 1 < path.size(); ++i) {
+            const QPointF u((path[i].x - path[i - 1].x) * pageWidth, (path[i].y - path[i - 1].y) * pageHeight);
+            const QPointF v((path[i + 1].x - path[i].x) * pageWidth, (path[i + 1].y - path[i].y) * pageHeight);
+            if (QPointF::dotProduct(u, v) < -0.35 * std::hypot(u.x(), u.y()) * std::hypot(v.x(), v.y())) {
+                rounded.append(path.mid(first, i - first + 1));
+                first = i;
+            }
+        }
+        rounded.append(path.mid(first));
+    }
+    ink->setInkPaths(rounded);
     const double x = wide / (2 * pageWidth), y = wide / (2 * pageHeight);
     ink->setBoundingRectangle(Okular::NormalizedRect(qMax(0.0, totalRect.left - x), qMax(0.0, totalRect.top - y),
                                                      qMin(1.0, totalRect.right + x), qMin(1.0, totalRect.bottom + y)));

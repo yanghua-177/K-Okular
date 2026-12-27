@@ -117,6 +117,8 @@ private:
     QList<double> widths;
     static constexpr int blockSize = 32;
     QList<QRectF> blockBounds;
+    double sensitivity = 1;
+    double roundness = 0;
     double pageWidth = 0;
     double pageHeight = 0;
     void savePressurePaths(Okular::InkAnnotation *ink);

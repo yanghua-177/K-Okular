@@ -446,4 +446,16 @@
     <default code="true">userString</default>
   </entry>
  </group>
+ <group name="Handwriting">
+  <entry key="PenSensitivity" type="Int">
+   <default>135</default>
+   <min>0</min>
+   <max>200</max>
+  </entry>
+  <entry key="PenRoundness" type="Int">
+   <default>65</default>
+   <min>0</min>
+   <max>100</max>
+  </entry>
+ </group>
 </kcfg>
