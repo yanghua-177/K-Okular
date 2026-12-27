@@ -442,6 +442,26 @@ public:
     QPolygonF erasePath;
     void finishErase();
 
+    enum class TouchMode { Idle, Pending, Swipe, Pan, Pinch, Suppressed };
+    TouchMode touchMode = TouchMode::Idle;
+    QElapsedTimer lastPenContact;
+    QPointF touchStart;
+    QPoint touchScroll;
+    bool touchCanFlip = false;
+    double touchSpan = 1;
+    float touchZoom = 1;
+
+    void cancelTouch()
+    {
+        if (touchMode == TouchMode::Pinch) {
+            pinchZoomActive = false;
+            remainingScroll = {};
+        }
+        if (touchMode != TouchMode::Idle) {
+            touchMode = TouchMode::Suppressed;
+        }
+    }
+
     // Keep track of mouse over link object
     const Okular::ObjectRect *mouseOverLinkObject = nullptr;
     const Okular::ObjectRect *linkPreviewObject = nullptr;
@@ -660,8 +680,8 @@ PageView::PageView(QWidget *parent, Okular::Document *document)
     // connect(...);
     setAttribute(Qt::WA_InputMethodEnabled, true);
 
-    // Grab pinch gestures to zoom and rotate the view
-    grabGesture(Qt::PinchGesture);
+    // Handle touchscreen sequences once. Native trackpad gestures remain separate.
+    viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
 
     d->magnifierView = new MagnifierView(document, this);
     d->magnifierView->hide();
@@ -1385,6 +1405,7 @@ void PageView::createAnnotationsVideoWidgets(PageViewItem *item, const QList<Oku
 // BEGIN DocumentObserver inherited methods
 void PageView::notifySetup(const QList<Okular::Page *> &pageSet, int setupFlags)
 {
+    d->cancelTouch();
     d->erasePage = -1;
     d->erasePath.clear();
     hideLinkPreview();
@@ -1975,6 +1996,8 @@ void PageView::setCapability(ViewCapability capability, const QVariant &option)
 bool PageView::event(QEvent *event)
 {
     if (event->type() == QEvent::WindowDeactivate) {
+        d->cancelTouch();
+        d->penDown = false;
         d->erasePage = -1;
         d->erasePath.clear();
     }
@@ -2499,6 +2522,14 @@ void PageView::tabletEvent(QTabletEvent *e)
     if (!(e->type() == QEvent::TabletPress || e->type() == QEvent::TabletRelease || e->type() == QEvent::TabletMove)) {
         e->ignore();
         return;
+    }
+
+    if (e->type() != QEvent::TabletMove || e->buttons().testFlag(Qt::LeftButton)) {
+        d->lastPenContact.start();
+        d->cancelTouch();
+        if (d->scroller->state() != QScroller::Inactive) {
+            d->scroller->stop();
+        }
     }
 
     // A barrel button can be pressed in proximity. Only the tip starts an erase gesture.
@@ -3801,6 +3832,102 @@ void PageView::wheelEvent(QWheelEvent *e)
 
 bool PageView::viewportEvent(QEvent *e)
 {
+    if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchUpdate || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel) {
+        auto *touch = static_cast<QTouchEvent *>(e);
+        if (touch->deviceType() != QInputDevice::DeviceType::TouchScreen) {
+            return QAbstractScrollArea::viewportEvent(e);
+        }
+        using Mode = PageViewPrivate::TouchMode;
+        auto &mode = d->touchMode;
+        const bool begin = e->type() == QEvent::TouchBegin;
+        const bool end = e->type() == QEvent::TouchEnd;
+        // Ignore residual palm contacts for a short time after lifting the stylus.
+        const bool blocked = d->penDown || d->erasePage >= 0 || (d->lastPenContact.isValid() && d->lastPenContact.elapsed() < 180);
+        if (begin && !blocked && (!d->aMouseNormal || !d->aMouseNormal->isChecked())) {
+            return QAbstractScrollArea::viewportEvent(e);
+        }
+        if (!begin && mode == Mode::Idle) {
+            return QAbstractScrollArea::viewportEvent(e);
+        }
+        e->accept();
+        if (begin) {
+            mode = Mode::Pending;
+        }
+        if (e->type() == QEvent::TouchCancel || d->document->viewport().pageNumber < 0 || int(d->document->currentPage()) >= d->items.size()) {
+            d->cancelTouch();
+            mode = Mode::Idle;
+            return true;
+        }
+        const auto &points = touch->points();
+        // Never resume a rejected contact, even if the pen lifts first.
+        if (blocked || points.size() > 2 || points.isEmpty() || std::any_of(points.begin(), points.end(), [](const QEventPoint &pt) {
+                return pt.ellipseDiameters().width() > 64 || pt.ellipseDiameters().height() > 64;
+            })) {
+            d->cancelTouch();
+        }
+        if (mode == Mode::Suppressed) {
+            if (end) {
+                mode = Mode::Idle;
+            }
+            return true;
+        }
+        const QPointF pos = points.first().position();
+        if (begin) {
+            d->scroller->stop();
+            d->touchStart = pos;
+            d->touchScroll = QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value());
+            d->touchCanFlip = horizontalScrollBar()->maximum() == 0;
+        }
+
+        if (points.size() == 2 || mode == Mode::Pinch) {
+            if (end || points.size() != 2 || points.first().state() == QEventPoint::Released || points.last().state() == QEventPoint::Released) {
+                d->cancelTouch();
+                if (end) {
+                    mode = Mode::Idle;
+                }
+                return true;
+            }
+            const QLineF line(pos, points.last().position());
+            if (mode != Mode::Pinch) {
+                mode = Mode::Pinch;
+                d->pinchZoomActive = true;
+                d->touchSpan = qMax(1.0, line.length());
+                d->touchZoom = d->zoomFactor;
+                d->remainingScroll = {};
+            } else if (line.length() > 1) {
+                zoomWithFixedCenter(ZoomRefreshCurrent, line.center(), d->touchZoom * line.length() / d->touchSpan);
+            }
+            return true;
+        }
+
+        const QPoint delta = (pos - d->touchStart).toPoint();
+        if (mode == Mode::Pending && delta.manhattanLength() >= QApplication::startDragDistance()) {
+            mode = d->touchCanFlip && qAbs(delta.x()) > qAbs(delta.y()) * 1.5 ? Mode::Swipe : Mode::Pan;
+        }
+        if (mode == Mode::Pan) {
+            horizontalScrollBar()->setValue(d->touchScroll.x() - delta.x());
+            verticalScrollBar()->setValue(d->touchScroll.y() - delta.y());
+        }
+        if (end) {
+            const Mode finished = mode;
+            mode = Mode::Idle;
+            if (finished == Mode::Swipe && qAbs(delta.x()) >= 64 && qAbs(delta.x()) > qAbs(delta.y()) * 1.5) {
+                const int target = int(d->document->currentPage()) + (delta.x() < 0 ? 1 : -1);
+                if (target >= 0 && target < int(d->document->pages())) {
+                    d->document->setViewportPage(target);
+                }
+            } else if (finished == Mode::Pending) {
+                // Preserve tapping links without dispatching a mouse drag for swipes.
+                QMouseEvent press(QEvent::MouseButtonPress, pos, viewport()->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease, pos, viewport()->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                press.setTimestamp(touch->timestamp());
+                release.setTimestamp(touch->timestamp());
+                mousePressEvent(&press);
+                mouseReleaseEvent(&release);
+            }
+        }
+        return true;
+    }
     // Mouse events synthesized from touch must never extend the stylus stroke.
     if ((d->temporaryInk || d->erasePage >= 0) && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove
                             || e->type() == QEvent::MouseButtonRelease || e->type() == QEvent::MouseButtonDblClick)) {
