@@ -593,6 +593,9 @@ public:
      */
     void removePageAnnotations(int page, const QList<Annotation *> &annotations);
 
+    // Replace clipped strokes in a single undo step. Additions use view coordinates.
+    void replacePageInk(int page, const QList<Annotation *> &originals, const QList<Annotation *> &pieces);
+
     /**
      * Clears the text selection highlights for the given @p page,
      * creates new ones if @p rect is not nullptr,

@@ -45,6 +45,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QToolTip>
+#include <QToolBar>
 
 #include <KActionCollection>
 #include <KActionMenu>
@@ -78,6 +79,8 @@
 #include "core/signatureutils.h"
 #include "cursorwraphelper.h"
 #include "formwidgets.h"
+#include "inktoolbar.h"
+#include "inkcut.h"
 #include "gui/debug_ui.h"
 #include "gui/guiutils.h"
 #include "gui/pagepainter.h"
@@ -473,17 +476,24 @@ public:
     // Keep track of whether tablet pen is currently pressed down
     bool penDown = false;
     bool temporaryInk = false;
+    bool fixedInk = false;
+    bool fixedErase = false;
+    bool penPan = false;
+    QPointF panOrigin;
+    QPoint panScroll;
+    InkToolbar *inkToolbar = nullptr;
     int erasePage = -1;
     QRect eraseGeometry;
     PenHoverCursor penHover;
     QPointF lastErasePoint;
     QSet<Okular::Annotation *> eraseHits;
     QPainterPath erasePreview;
+    QPolygonF eraseTrace;
     void extendErase(const QPointF &pos);
     void cancelErase();
     void finishErase();
 
-    enum class TouchMode { Idle, Pending, Swipe, Pan, Pinch, Suppressed };
+    enum class TouchMode { Idle, Pending, Swipe, Pan, Pinch, Mark, Suppressed };
     TouchMode touchMode = TouchMode::Idle;
     QElapsedTimer lastPenContact;
     QPointF touchStart;
@@ -492,8 +502,21 @@ public:
     double touchSpan = 1;
     float touchZoom = 1;
 
+    void cancelMark()
+    {
+        if (fixedInk) {
+            annotator->detachAnnotation();
+        }
+        if (fixedErase) {
+            cancelErase();
+        }
+    }
+
     void cancelTouch()
     {
+        if (touchMode == TouchMode::Mark) {
+            cancelMark();
+        }
         if (touchMode == TouchMode::Pinch) {
             pinchZoomActive = false;
             remainingScroll = {};
@@ -1087,6 +1110,7 @@ void PageView::setupActions(KActionCollection *ac)
             textSelectionClear();
         } else {
             d->temporaryInk = false;
+            d->fixedInk = false;
             switch (d->mouseMode) {
             case Okular::Settings::EnumMouseMode::Browse:
                 d->aMouseNormal->setChecked(true);
@@ -1112,6 +1136,24 @@ void PageView::setupActions(KActionCollection *ac)
     connect(d->annotator, &PageViewAnnotator::toolActive, d->mouseAnnotation, &MouseAnnotation::reset);
     connect(d->annotator, &PageViewAnnotator::requestOpenNewlySignedFile, this, &PageView::requestOpenNewlySignedFile);
     d->annotator->setupActions(ac);
+    d->inkToolbar = new InkToolbar(viewport(), d->annotator, d->aMouseNormal, kundo, kredo, ac);
+    d->inkToolbar->pageInfo = [this] {
+        const int current = d->document->currentPage();
+        const auto *page = d->document->page(current);
+        const auto label = page ? page->label() : QString();
+        const QString prefix = !label.isEmpty() && label != QString::number(current + 1) ? label + QStringLiteral("   ·   ") : QString();
+        return prefix + QStringLiteral("%1 / %2   ·   %3%").arg(current + 1).arg(d->document->pages()).arg(qRound(d->zoomFactor * 100));
+    };
+    d->inkToolbar->customZoom = [this] {
+        bool ok = false;
+        const double value = QInputDialog::getDouble(this,i18n("Zoom"),i18n("Zoom (%)"),d->zoomFactor*100,10,6400,1,&ok);
+        if (ok && d->document->pages()) {
+            zoomWithFixedCenter(ZoomRefreshCurrent,viewport()->rect().center(),value/100);
+        }
+    };
+    d->inkToolbar->busy = [this] {
+        return d->penDown || d->erasePage >= 0 || d->annotator->annotating() || d->annotator->signatureMode();
+    };
 }
 
 bool PageView::canFitPageWidth() const
@@ -1449,8 +1491,34 @@ void PageView::createAnnotationsVideoWidgets(PageViewItem *item, const QList<Oku
 void PageView::notifySetup(const QList<Okular::Page *> &pageSet, int setupFlags)
 {
     d->cancelTouch();
+    d->penPan = false;
     d->cancelErase();
     hideLinkPreview();
+
+    if (d->inkToolbar && (setupFlags & Okular::DocumentObserver::DocumentChanged)) {
+        d->inkToolbar->jumpToLabel = {};
+        if (std::any_of(pageSet.cbegin(), pageSet.cend(), [](const Okular::Page *page) {
+                return !page->label().isEmpty() && page->label() != QString::number(page->number() + 1);
+            })) {
+            d->inkToolbar->jumpToLabel = [this] {
+                QStringList labels, choices;
+                for (uint i = 0; i < d->document->pages(); ++i) {
+                    const QString label = d->document->page(i)->label();
+                    labels.append(label);
+                    choices.append(label.isEmpty() ? QString::number(i + 1) : label + QStringLiteral("  ·  ") + QString::number(i + 1));
+                }
+                const bool zh = QLocale().language() == QLocale::Chinese;
+                bool ok = false;
+                const QString value = QInputDialog::getItem(this, i18n("Go to Page"), zh ? QStringLiteral("页码标签") : i18n("Page label"), choices, d->document->currentPage(), true, &ok);
+                if (ok && !value.isEmpty()) {
+                    const int index = choices.contains(value) ? choices.indexOf(value) : labels.indexOf(value);
+                    if (index >= 0 && index < int(d->document->pages())) {
+                        d->document->setViewportPage(index);
+                    }
+                }
+            };
+        }
+    }
 
     bool documentChanged = setupFlags & Okular::DocumentObserver::DocumentChanged;
     const bool allowfillforms = d->document->isAllowed(Okular::AllowFillForms);
@@ -1647,6 +1715,16 @@ void PageView::updateActionState(bool haspages, bool hasformwidgets)
     if (d->annotator) {
         bool allowTools = haspages && allowAnnotations;
         d->annotator->setToolsEnabled(allowTools);
+        d->inkToolbar->setPageNumber(d->document->currentPage() + 1, d->document->pages());
+        d->inkToolbar->setVisible(allowTools);
+        if (!allowTools && isVisible()) {
+            if (auto *main = window()->findChild<QToolBar *>(QStringLiteral("mainToolBar"))) {
+                main->show();
+            }
+        }
+        if (allowTools) {
+            d->inkToolbar->raise();
+        }
         d->annotator->setTextToolsEnabled(allowTools && d->document->supportsSearching());
     }
 
@@ -1671,9 +1749,61 @@ void PageView::updateActionState(bool haspages, bool hasformwidgets)
     }
 }
 
+namespace
+{
+// A desktop theme can supply a dark toolbar but leave the Qt button text dark.
+// Limit the override to toolbar foregrounds and follow live palette changes.
+class ToolbarContrast : public QObject
+{
+public:
+    explicit ToolbarContrast(QToolBar *bar) : QObject(bar)
+    {
+        bar->installEventFilter(this);
+        updateColors(bar);
+    }
+
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (event->type() == QEvent::PaletteChange || event->type() == QEvent::Show || event->type() == QEvent::StyleChange) {
+            updateColors(static_cast<QToolBar *>(obj));
+        }
+        return false;
+    }
+
+private:
+    void updateColors(QToolBar *bar)
+    {
+        if (!bar->parentWidget()) {
+            return;
+        }
+        const bool dark = bar->palette().window().color().lightness() < 128;
+        auto pal = bar->palette();
+        const auto inherited = bar->parentWidget()->palette();
+        for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+            for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text}) {
+                const QColor fg = group == QPalette::Disabled ? QColor(155, 162, 178) : QColor(Qt::white);
+                const bool darkSurface = role == QPalette::Text ? pal.color(group, QPalette::Base).lightness() < 128 : dark;
+                pal.setColor(group, role, darkSurface ? fg : inherited.color(group, role));
+            }
+        }
+        if (pal != bar->palette()) {
+            bar->setPalette(pal);
+        }
+    }
+};
+}
+
 void PageView::setupActionsPostGUIActivated()
 {
     d->annotator->setupActionsPostGUIActivated();
+    QTimer::singleShot(0,d->inkToolbar,&InkToolbar::syncLegacyBars);
+    for (auto *bar : window()->findChildren<QToolBar *>()) {
+        if ((bar->objectName() == QLatin1String("mainToolBar") || bar->objectName() == QLatin1String("annotationToolBar"))
+            && !bar->property("inkContrast").toBool()) {
+            bar->setProperty("inkContrast", true);
+            new ToolbarContrast(bar);
+        }
+    }
 }
 
 bool PageView::areSourceLocationsShownGraphically() const
@@ -1877,6 +2007,9 @@ bool PageView::canUnloadPixmap(int pageNumber) const
 
 void PageView::notifyCurrentPageChanged(int previous, int current)
 {
+    if (d->inkToolbar && current >= 0) {
+        d->inkToolbar->setPageNumber(current + 1, d->document->pages());
+    }
     if (previous != -1) {
         PageViewItem *item = d->items.at(previous);
         if (item) {
@@ -2039,6 +2172,7 @@ bool PageView::event(QEvent *event)
 {
     if (event->type() == QEvent::WindowDeactivate) {
         d->cancelTouch();
+        d->penPan = false;
         d->penDown = false;
         d->penHover.clear();
         d->cancelErase();
@@ -2318,6 +2452,28 @@ void PageView::paintEvent(QPaintEvent *pe)
             }
         }
     }
+    if (!d->eraseTrace.isEmpty()) {
+        screenPainter.save();
+        screenPainter.setClipRect(d->eraseGeometry);
+        screenPainter.setRenderHint(QPainter::Antialiasing);
+        if (d->inkToolbar->eraseMode() == InkToolbar::EraseMode::Area) {
+            screenPainter.setPen(QPen(QColor(33,119,220),1.5,Qt::DashLine));
+            screenPainter.setBrush(QColor(33,119,220,35));
+            screenPainter.drawRect(QRectF(d->eraseTrace.first(),d->eraseTrace.last()).normalized());
+        } else {
+            const double radius = d->inkToolbar->eraseRadius();
+            QPainterPath trail(d->eraseTrace.first());
+            for (const auto &pt : std::as_const(d->eraseTrace)) {
+                trail.lineTo(pt);
+            }
+            screenPainter.setPen(QPen(QColor(63,161,232,95),radius*2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            screenPainter.drawPath(trail);
+            screenPainter.setPen(QPen(QColor(20,100,205),1));
+            screenPainter.setBrush(QColor(235,249,255,150));
+            screenPainter.drawEllipse(d->eraseTrace.last(),radius,radius);
+        }
+        screenPainter.restore();
+    }
     if (!d->erasePreview.isEmpty()) {
         screenPainter.setRenderHint(QPainter::Antialiasing);
         screenPainter.setBrush(Qt::NoBrush);
@@ -2506,6 +2662,11 @@ void PageView::keyReleaseEvent(QKeyEvent *e)
         }
     }
 
+    if (e->key() == Qt::Key_Escape && d->inkToolbar && d->inkToolbar->erasing()) {
+        d->cancelErase();
+        d->inkToolbar->selectPen();
+        return;
+    }
     if (e->key() == Qt::Key_Escape && d->autoScrollTimer) {
         d->scrollIncrement = 0;
         d->autoScrollTimer->stop();
@@ -2523,9 +2684,11 @@ void PageView::inputMethodEvent(QInputMethodEvent *e)
 
 void PageViewPrivate::cancelErase()
 {
+    fixedErase = false;
     erasePage = -1;
     eraseHits.clear();
-    if (!erasePreview.isEmpty()) {
+    if (!erasePreview.isEmpty() || !eraseTrace.isEmpty()) {
+        eraseTrace.clear();
         erasePreview = QPainterPath();
         q->viewport()->update();
     }
@@ -2556,34 +2719,73 @@ void PageViewPrivate::extendErase(const QPointF &pos)
     const int height = eraseGeometry.height();
     const QLineF segment(lastErasePoint - origin, pos - origin);
     lastErasePoint = pos;
-    constexpr int radius = 6;
-    const QRectF sweep = QRectF(segment.p1(), segment.p2()).normalized().adjusted(-radius, -radius, radius, radius);
+    const int radius = inkToolbar ? inkToolbar->eraseRadius() : 6;
+    const bool area = inkToolbar && inkToolbar->eraseMode() == InkToolbar::EraseMode::Area;
+    const bool partial = inkToolbar && inkToolbar->eraseMode() == InkToolbar::EraseMode::Partial;
+    if (area || partial) {
+        if (area) {
+            eraseHits.clear();
+            erasePreview = QPainterPath();
+            if (eraseTrace.size() == 2) {
+                eraseTrace.removeLast();
+            }
+        }
+        if (eraseTrace.isEmpty() || eraseTrace.last() != pos) {
+            eraseTrace.append(pos);
+        }
+        q->viewport()->update();
+    }
+    const QRectF box = area ? QRectF(eraseTrace.first(),pos).normalized() : QRectF();
+    if (area && (box.width() < 3 || box.height() < 3)) {
+        return;
+    }
+    const QRectF sweep = area ? box.translated(-origin) : QRectF(segment.p1(), segment.p2()).normalized().adjusted(-radius, -radius, radius, radius);
     const int steps = qMax(1, qCeil(segment.length() / (radius / 2)));
     for (const auto *rect : page->objectRects()) {
         if (rect->objectType() != Okular::ObjectRect::OAnnotation || !sweep.intersects(rect->boundingRect(width, height))) {
             continue;
         }
         auto *ann = static_cast<const Okular::AnnotationObjectRect *>(rect)->annotation();
+        if (ann && ann->subType() == Okular::Annotation::AHighlight && inkToolbar && !inkToolbar->eraseHighlights()) {
+            continue;
+        }
         if (eraseHits.contains(ann) || !isErasableMark(ann) || !document->canRemovePageAnnotation(ann)) {
+            continue;
+        }
+        if (partial && ann->subType() == Okular::Annotation::AInk) {
+            if (document->canModifyPageAnnotation(ann)) {
+                eraseHits.insert(ann);
+            }
+            continue;
+        }
+        if (area && ann->subType() == Okular::Annotation::AInk
+            && !InkCut::touches(static_cast<Okular::InkAnnotation *>(ann), eraseGeometry, box)) {
             continue;
         }
         for (int i = 1; i <= steps; ++i) {
             const QPointF local = segment.pointAt(double(i) / steps);
-            if (rect->distanceSqr(local.x() / width, local.y() / height, width, height) > radius * radius) {
+            if (!area && rect->distanceSqr(local.x() / width, local.y() / height, width, height) > radius * radius) {
                 continue;
             }
             if (ann->subType() == Okular::Annotation::AHighlight) {
                 // A multiline highlight is one annotation. Outline each text run separately.
                 const auto &quads = static_cast<const Okular::HighlightAnnotation *>(ann)->highlightQuads();
+                bool touched = !area;
+                QPainterPath runs;
                 for (const auto &quad : quads) {
                     QPolygonF outline;
                     for (int corner = 0; corner < 4; ++corner) {
                         const auto pt = quad.transformedPoint(corner);
                         outline << origin + QPointF(pt.x * width, pt.y * height);
                     }
-                    erasePreview.addPolygon(outline);
-                    erasePreview.closeSubpath();
+                    touched |= outline.intersects(QPolygonF(box));
+                    runs.addPolygon(outline);
+                    runs.closeSubpath();
                 }
+                if (!touched) {
+                    break;
+                }
+                erasePreview.addPath(runs);
             } else {
                 const auto paths = static_cast<const Okular::InkAnnotation *>(ann)->transformedInkPaths();
                 for (const auto &path : paths) {
@@ -2605,24 +2807,43 @@ void PageViewPrivate::finishErase()
 {
     const int pageNumber = erasePage;
     const auto *page = document->page(pageNumber);
-    QList<Okular::Annotation *> hits;
+    QList<Okular::Annotation *> hits, replacements;
     if (page && document->isAllowed(Okular::AllowNotes)) {
         // Recheck membership and permissions in case of Undo during the gesture.
         const auto annotations = page->annotations();
         for (auto *ann : annotations) {
             if (eraseHits.contains(ann) && isErasableMark(ann) && document->canRemovePageAnnotation(ann)) {
+                if (inkToolbar && inkToolbar->eraseMode() == InkToolbar::EraseMode::Partial && ann->subType() == Okular::Annotation::AInk) {
+                    auto *ink = static_cast<Okular::InkAnnotation *>(ann);
+                    InkCut::Paths paths;
+                    if (!document->canModifyPageAnnotation(ink) || !InkCut::clip(ink,eraseGeometry,eraseTrace,inkToolbar->eraseRadius(),paths)) {
+                        continue;
+                    }
+                    if (!paths.isEmpty()) {
+                        replacements.append(InkCut::remainder(ink,paths,page->width(),page->height()));
+                    }
+                }
                 hits.append(ann);
             }
         }
     }
     cancelErase();
-    if (!hits.isEmpty()) {
+    if (!replacements.isEmpty()) {
+        document->replacePageInk(pageNumber,hits,replacements);
+    } else if (!hits.isEmpty()) {
         document->removePageAnnotations(pageNumber, hits);
     }
 }
 
 void PageView::tabletEvent(QTabletEvent *e)
 {
+    if (d->touchMode == PageViewPrivate::TouchMode::Mark && e->type() == QEvent::TabletPress) {
+        d->cancelTouch();
+    }
+    if (d->fixedInk || d->fixedErase) {
+        e->accept();
+        return;
+    }
     // Ignore tablet events that we don't care about
     if (!(e->type() == QEvent::TabletPress || e->type() == QEvent::TabletRelease || e->type() == QEvent::TabletMove)) {
         e->ignore();
@@ -2641,11 +2862,40 @@ void PageView::tabletEvent(QTabletEvent *e)
     const auto buttons = e->buttons();
     const bool tip = buttons.testFlag(Qt::LeftButton);
     const bool barrel = buttons.testFlag(Qt::RightButton) || buttons.testFlag(Qt::MiddleButton);
-    const bool eraser = e->pointerType() == QPointingDevice::PointerType::Eraser;
     const bool pen = e->pointerType() == QPointingDevice::PointerType::Pen;
+    const auto penTool = d->inkToolbar ? d->inkToolbar->tool(InkToolbar::Device::Pen) : InkToolbar::Tool::Ink;
+    if (d->inkToolbar && e->type() == QEvent::TabletPress) {
+        d->inkToolbar->focusDevice(InkToolbar::Device::Pen);
+    }
+    const bool eraser = e->pointerType() == QPointingDevice::PointerType::Eraser || (pen && penTool == InkToolbar::Tool::Erase && d->aMouseNormal && d->aMouseNormal->isChecked());
     const bool browsing = d->aMouseNormal && d->aMouseNormal->isChecked();
     const auto *freehand = d->actionCollection ? d->actionCollection->action(QStringLiteral("annotation_freehand_line")) : nullptr;
     const bool writing = d->temporaryInk || (freehand && freehand->isChecked());
+    if (d->penPan || (pen && browsing && !barrel && d->erasePage < 0 && penTool == InkToolbar::Tool::Hand)) {
+        d->penHover.clear();
+        e->accept();
+        if (!d->penPan && tip && e->type() == QEvent::TabletPress) {
+            d->penPan = d->penDown = true;
+            d->panOrigin = e->position();
+            d->panScroll = QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value());
+        }
+        if (d->penPan) {
+            const QPoint delta = (e->position() - d->panOrigin).toPoint();
+            horizontalScrollBar()->setValue(d->panScroll.x() - delta.x());
+            verticalScrollBar()->setValue(d->panScroll.y() - delta.y());
+            if (!tip || e->type() == QEvent::TabletRelease) {
+                d->penPan = d->penDown = false;
+                if (horizontalScrollBar()->maximum() == 0 && qAbs(delta.x()) >= 64 && qAbs(delta.x()) > 1.5 * qAbs(delta.y())) {
+                    const int target = int(d->document->currentPage()) + (delta.x() < 0 ? 1 : -1);
+                    if (target >= 0 && target < int(d->document->pages())) {
+                        d->document->setViewportPage(target);
+                    }
+                }
+            }
+        }
+        setCursor(d->penPan ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
+        return;
+    }
     if ((pen || eraser) && (writing || browsing)) {
         d->penHover.showOn(viewport());
         if (!tip && !d->penDown && d->erasePage < 0 && e->type() == QEvent::TabletMove) {
@@ -2668,7 +2918,15 @@ void PageView::tabletEvent(QTabletEvent *e)
             return;
         }
 
-        d->finishErase();
+        if (e->type() == QEvent::TabletRelease && !d->eraseTrace.isEmpty()) {
+            const QPointF pos = contentAreaPoint(e->position());
+            if (d->eraseGeometry.contains(pos.toPoint())) {
+                d->extendErase(pos);
+            }
+        }
+        if (d->erasePage >= 0) {
+            d->finishErase();
+        }
         return;
     }
     const bool wantsErase = (pen && barrel) || eraser;
@@ -2704,7 +2962,7 @@ void PageView::tabletEvent(QTabletEvent *e)
             const QPointF pos = contentAreaPoint(e->position());
             QAction *ink = actionCollection()->action(QStringLiteral("annotation_freehand_line"));
             if (ink && ink->isEnabled() && pickItemOnPoint(pos.x(), pos.y())) {
-                constexpr int inkId = 8; // part/data/tools.xml
+                constexpr int inkId = PageViewAnnotator::InkToolId;
                 if (d->annotator->builtinTool(inkId).attribute(QStringLiteral("type")) == QStringLiteral("ink")) {
                     d->annotator->selectBuiltinTool(inkId, PageViewAnnotator::ShowTip::No);
                     d->temporaryInk = d->annotator->active();
@@ -3959,6 +4217,50 @@ void PageView::wheelEvent(QWheelEvent *e)
     }
 }
 
+// Mouse and single-finger ink share the same round, constant-width path.
+void PageView::routeFixedStroke(const QPointF &position, bool begin, bool end, bool erase)
+{
+    const QPointF pos = contentAreaPoint(position);
+    auto *item = pickItemOnPoint(pos.x(), pos.y());
+    if (begin) {
+        if (!item || !item->uncroppedGeometry().isValid() || !d->document->isAllowed(Okular::AllowNotes)) {
+            return;
+        }
+        d->scroller->stop();
+        d->penHover.clear();
+        if (erase) {
+            d->fixedErase = true;
+            d->erasePage = item->pageNumber();
+            d->eraseGeometry = item->uncroppedGeometry();
+            d->lastErasePoint = pos;
+        } else {
+            auto *ink = actionCollection()->action(QStringLiteral("annotation_freehand_line"));
+            if (!ink || !ink->isEnabled()) {
+                return;
+            }
+            d->annotator->selectBuiltinTool(PageViewAnnotator::InkToolId, PageViewAnnotator::ShowTip::No);
+            d->temporaryInk = d->fixedInk = d->annotator->active();
+        }
+    }
+    if (d->fixedErase) {
+        if (item && item->pageNumber() == d->erasePage && item->uncroppedGeometry() == d->eraseGeometry) {
+            d->extendErase(pos);
+        }
+        if (end && d->fixedErase) {
+            d->finishErase();
+        }
+    } else if (d->fixedInk) {
+        const auto type = begin ? AnnotatorEngine::Press : (end ? AnnotatorEngine::Release : AnnotatorEngine::Move);
+        AnnotatorEngine::Modifiers modifiers;
+        modifiers.fixedInk = true;
+        modifiers.pressure = 1;
+        d->annotator->performRouteMouseOrTabletEvent(type, AnnotatorEngine::Left, modifiers, position, item);
+        if (end && d->fixedInk) {
+            d->annotator->detachAnnotation();
+        }
+    }
+}
+
 bool PageView::viewportEvent(QEvent *e)
 {
     if (e->type() == QEvent::Leave || e->type() == QEvent::Hide) {
@@ -3974,7 +4276,7 @@ bool PageView::viewportEvent(QEvent *e)
         const bool begin = e->type() == QEvent::TouchBegin;
         const bool end = e->type() == QEvent::TouchEnd;
         // Ignore residual palm contacts for a short time after lifting the stylus.
-        const bool blocked = d->penDown || d->erasePage >= 0 || (d->lastPenContact.isValid() && d->lastPenContact.elapsed() < 180);
+        const bool blocked = d->penDown || (mode != Mode::Mark && (d->erasePage >= 0 || d->fixedInk)) || (d->lastPenContact.isValid() && d->lastPenContact.elapsed() < 180);
         if (begin && !blocked && (!d->aMouseNormal || !d->aMouseNormal->isChecked())) {
             return QAbstractScrollArea::viewportEvent(e);
         }
@@ -4011,6 +4313,24 @@ bool PageView::viewportEvent(QEvent *e)
             d->touchCanFlip = horizontalScrollBar()->maximum() == 0;
         }
 
+        if (begin && d->inkToolbar) {
+            d->inkToolbar->focusDevice(InkToolbar::Device::Touch);
+            if (points.size() == 1 && d->inkToolbar->tool(InkToolbar::Device::Touch) != InkToolbar::Tool::Hand) {
+                mode = Mode::Mark;
+            }
+        }
+        if (mode == Mode::Mark) {
+            if (points.size() == 1) {
+                routeFixedStroke(pos, begin, end, d->inkToolbar->tool(InkToolbar::Device::Touch) == InkToolbar::Tool::Erase);
+                if (end) {
+                    mode = Mode::Idle;
+                }
+                return true;
+            }
+            // A second finger turns an uncommitted stroke into a pinch.
+            d->cancelMark();
+            mode = Mode::Pending;
+        }
         if (points.size() == 2 || mode == Mode::Pinch) {
             if (end || points.size() != 2 || points.first().state() == QEventPoint::Released || points.last().state() == QEventPoint::Released) {
                 d->cancelTouch();
@@ -4059,6 +4379,37 @@ bool PageView::viewportEvent(QEvent *e)
             }
         }
         return true;
+    }
+    // Handle physical mouse input here, before Browse starts kinetic scrolling.
+    // Touch navigation calls mousePressEvent directly for link taps, bypassing ink.
+    if (d->inkToolbar && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove
+                         || e->type() == QEvent::MouseButtonRelease || e->type() == QEvent::MouseButtonDblClick)) {
+        auto *mouse = static_cast<QMouseEvent *>(e);
+        const auto device = mouse->pointingDevice()->type();
+        // Some Wayland seats report a touchpad or generic pointer for real clicks.
+        // Suppress only duplicate streams from tablet and touchscreen contacts.
+        const bool pointer = device != QInputDevice::DeviceType::TouchScreen && device != QInputDevice::DeviceType::Stylus
+            && mouse->source() != Qt::MouseEventSynthesizedByQt;
+        const bool press = e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonDblClick;
+        const bool release = e->type() == QEvent::MouseButtonRelease;
+        const bool left = mouse->button() == Qt::LeftButton;
+        const auto tool = d->inkToolbar->tool(InkToolbar::Device::Mouse);
+        if (pointer && d->touchMode == PageViewPrivate::TouchMode::Idle && !d->penDown) {
+            if (press && left && d->erasePage < 0 && !d->temporaryInk) {
+                d->inkToolbar->focusDevice(InkToolbar::Device::Mouse);
+                if (d->aMouseNormal->isChecked() && tool != InkToolbar::Tool::Hand && d->inkToolbar->isVisible()) {
+                    routeFixedStroke(mouse->position(), true, false, tool == InkToolbar::Tool::Erase);
+                    e->accept();
+                    return true;
+                }
+            } else if (d->fixedInk || d->fixedErase) {
+                if ((release && left) || (!press && !release && mouse->buttons().testFlag(Qt::LeftButton))) {
+                    routeFixedStroke(mouse->position(), false, release, d->fixedErase);
+                }
+                e->accept();
+                return true;
+            }
+        }
     }
     // Mouse events synthesized from touch must never extend the stylus stroke.
     if ((d->temporaryInk || d->erasePage >= 0) && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove
@@ -4959,6 +5310,8 @@ void PageView::updateCursor(const QPoint p)
         } else {
             setCursor(Qt::ForbiddenCursor);
         }
+    } else if (pageItem && d->inkToolbar && d->aMouseNormal->isChecked() && d->inkToolbar->tool(InkToolbar::Device::Mouse) != InkToolbar::Tool::Hand) {
+        setCursor(Qt::CrossCursor);
     } else if (scrollerState == QScroller::Pressed || scrollerState == QScroller::Dragging) {
         hideLinkPreview();
         setCursor(Qt::ClosedHandCursor);

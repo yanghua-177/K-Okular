@@ -3579,6 +3579,18 @@ void Document::removePageAnnotations(int page, const QList<Annotation *> &annota
     d->m_undoStack->endMacro();
 }
 
+void Document::replacePageInk(int page, const QList<Annotation *> &originals, const QList<Annotation *> &pieces)
+{
+    d->m_undoStack->beginMacro(i18n("Erase ink"));
+    for (auto *annotation : originals) {
+        removePageAnnotation(page, annotation);
+    }
+    for (auto *piece : pieces) {
+        addPageAnnotation(page, piece);
+    }
+    d->m_undoStack->endMacro();
+}
+
 bool DocumentPrivate::canAddAnnotationsNatively() const
 {
     Okular::SaveInterface *iface = qobject_cast<Okular::SaveInterface *>(m_generator);

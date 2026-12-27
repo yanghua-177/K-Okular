@@ -42,6 +42,7 @@ public:
     /** To tell the annotator engine about modifier keys and other special wishes */
     struct Modifiers {
         float pressure = -1; // negative for mouse input and devices without pressure
+        bool fixedInk = false;
         bool constrainRatioAndAngle = false; ///< Whether the engine shall snap to certain angles, if supported.
     };
 

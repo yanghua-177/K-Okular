@@ -713,7 +713,7 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
         } else {
             d->agLastAction = action;
             // Show the annotation toolbar whenever builtin tool actions are triggered (e.g using shortcuts)
-            if (!d->isQuickToolAction(action)) {
+            if (!d->isQuickToolAction(action) && !action->property("floatingActivation").toBool()) {
                 d->aToolBarVisibility->setChecked(true);
             }
         }

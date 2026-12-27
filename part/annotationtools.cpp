@@ -119,7 +119,7 @@ QRect SmoothPathEngine::event(EventType type, Button button, Modifiers modifiers
             points.clear();
             widths.clear();
             blockBounds.clear();
-            sensitivity = Okular::Settings::penSensitivity() / 100.0;
+            sensitivity = modifiers.fixedInk ? 0.0 : Okular::Settings::penSensitivity() / 100.0;
             roundness = Okular::Settings::penRoundness() / 100.0;
             pageWidth = page->width();
             pageHeight = page->height();
@@ -322,7 +322,10 @@ void SmoothPath::paint(QPainter *painter, double xScale, double yScale) const
 void SmoothPathEngine::savePressurePaths(Okular::InkAnnotation *ink)
 {
     const auto range = std::minmax_element(widths.cbegin(), widths.cend());
-    const double narrow = *range.first;
+    // Leave room for a circular path even at the thinnest endpoint. Very
+    // small circles collapse to jagged segments at PDF appearance precision.
+    const double endWidth = qMin(widths.constFirst(), widths.constLast());
+    const double narrow = qMin(*range.first, 0.72 * endWidth);
     const double wide = *range.second;
     const int bands = wide - narrow < 0.04 ? 0 : qCeil((wide - narrow) / (1.6 * narrow));
     QList<QList<Okular::NormalizedPoint>> paths;
@@ -357,6 +360,31 @@ void SmoothPathEngine::savePressurePaths(Okular::InkAnnotation *ink)
             }
         }
         rounded.append(path.mid(first));
+    }
+    // Poppler renders Ink subpaths with flat caps. Cover each endpoint with
+    // concentric strokes in the same annotation, using the local pen diameter.
+    // A disk also handles taps and very short segments without a tangent.
+    const auto addCap = [&](const Okular::NormalizedPoint &center, double diameter) {
+        constexpr int sides = 24;
+        const double radius = (diameter - narrow) / 2;
+        // Overlap adjacent rings by at least 20%, including the center.
+        const int rings = qCeil(radius / (0.8 * narrow) + 0.5);
+        for (int ring = 0; ring < rings; ++ring) {
+            const double r = radius * (2 * ring + 1) / (2 * rings - 1);
+            QList<Okular::NormalizedPoint> circle;
+            // Repeat the first edge so flat caps leave no seam at the join.
+            circle.reserve(sides + 2);
+            for (int i = 0; i <= sides + 1; ++i) {
+                const double angle = 2 * M_PI * i / sides;
+                circle.append(Okular::NormalizedPoint(qBound(0.0, center.x + r * std::cos(angle) / pageWidth, 1.0),
+                                                       qBound(0.0, center.y + r * std::sin(angle) / pageHeight, 1.0)));
+            }
+            rounded.append(circle);
+        }
+    };
+    addCap(points.constFirst(), widths.constFirst());
+    if (points.size() > 2 || totalRect.left != totalRect.right || totalRect.top != totalRect.bottom) {
+        addCap(points.constLast(), widths.constLast());
     }
     ink->setInkPaths(rounded);
     const double x = wide / (2 * pageWidth), y = wide / (2 * pageHeight);

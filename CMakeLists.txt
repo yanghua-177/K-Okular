@@ -534,6 +534,7 @@ if(BUILD_DESKTOP)
     part/pagesizelabel.cpp
     part/pageviewannotator.cpp
     part/pageviewmouseannotation.cpp
+    part/inktoolbar.cpp
     part/pageview.cpp
     part/magnifierview.cpp
     part/pageviewutils.cpp

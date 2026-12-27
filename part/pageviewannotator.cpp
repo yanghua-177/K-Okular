@@ -1101,6 +1101,11 @@ QRect PageViewAnnotator::routeMouseEvent(QMouseEvent *e, PageViewItem *item)
     AnnotatorEngine::Button button;
     AnnotatorEngine::Modifiers modifiers;
 
+    // Use the same round caps as a stylus, without inventing pressure changes.
+    if (dynamic_cast<SmoothPathEngine *>(m_engine)) {
+        modifiers.fixedInk = true;
+        modifiers.pressure = 1;
+    }
     // figure out the event type and button
     AnnotatorEngine::decodeEvent(e, &eventType, &button);
 
@@ -1583,6 +1588,25 @@ QDomElement PageViewAnnotator::currentEngineElement()
 QDomElement PageViewAnnotator::currentAnnotationElement()
 {
     return currentEngineElement().firstChildElement(QStringLiteral("annotation"));
+}
+
+// Change the borrowed pen while keeping touch navigation in Browse mode.
+void PageViewAnnotator::setInkPreset(const QColor &color, double width)
+{
+    auto tool = builtinTool(InkToolId);
+    if (tool.attribute(QStringLiteral("type")) != QLatin1String("ink")) {
+        return;
+    }
+    auto engine = tool.firstChildElement(QStringLiteral("engine"));
+    auto ink = engine.firstChildElement(QStringLiteral("annotation"));
+    if (color.isValid()) {
+        engine.setAttribute(QStringLiteral("color"), color.name());
+        ink.setAttribute(QStringLiteral("color"), color.name());
+    }
+    if (width > 0) {
+        ink.setAttribute(QStringLiteral("width"), QString::number(width));
+    }
+    saveBuiltinAnnotationTools();
 }
 
 void PageViewAnnotator::setAnnotationWidth(double width)

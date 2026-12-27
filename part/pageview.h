@@ -208,6 +208,7 @@ private:
     // update item width and height using current zoom parameters
     void updateItemSize(PageViewItem *item, int colWidth, int rowHeight);
     // return the widget placed on a certain point or 0 if clicking on empty space
+    void routeFixedStroke(const QPointF &position, bool begin, bool end, bool erase);
     PageViewItem *pickItemOnPoint(int x, int y);
     // start / modify / clear selection rectangle
     void selectionStart(const QPoint pos, const QColor &color, bool aboveAll = false);

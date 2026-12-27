@@ -123,6 +123,8 @@ public:
     QDomElement quickTool(int toolId);
 
     // methods that write the properties
+    static constexpr int InkToolId = 8; // part/data/tools.xml
+    void setInkPreset(const QColor &color, double width);
     void setAnnotationWidth(double width);
     void setAnnotationColor(const QColor &color);
     void setAnnotationInnerColor(const QColor &color);
