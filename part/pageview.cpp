@@ -33,6 +33,7 @@
 #include <QLineF>
 #include <QLoggingCategory>
 #include <QPolygonF>
+#include <QPainterPath>
 #include <QMenu>
 #include <QMimeData>
 #include <QMimeDatabase>
@@ -303,6 +304,41 @@ private:
     Okular::NormalizedRect m_crop;
 };
 
+// Qt delivers proximity changes to the application, not to the viewport.
+class PenHoverCursor final : public QObject
+{
+public:
+    void showOn(QWidget *target)
+    {
+        if (!view) {
+            view = target;
+            qApp->installEventFilter(this);
+        }
+        if (target->cursor().shape() != Qt::CrossCursor || !target->testAttribute(Qt::WA_SetCursor)) {
+            target->setCursor(Qt::CrossCursor);
+        }
+    }
+
+    void clear()
+    {
+        if (view) {
+            qApp->removeEventFilter(this);
+            view->unsetCursor();
+            view = nullptr;
+        }
+    }
+
+private:
+    QPointer<QWidget> view;
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::TabletLeaveProximity) {
+            clear();
+        }
+        return false;
+    }
+};
+
 // structure used internally by PageView for data storage
 class PageViewPrivate
 {
@@ -439,7 +475,12 @@ public:
     bool temporaryInk = false;
     int erasePage = -1;
     QRect eraseGeometry;
-    QPolygonF erasePath;
+    PenHoverCursor penHover;
+    QPointF lastErasePoint;
+    QSet<Okular::Annotation *> eraseHits;
+    QPainterPath erasePreview;
+    void extendErase(const QPointF &pos);
+    void cancelErase();
     void finishErase();
 
     enum class TouchMode { Idle, Pending, Swipe, Pan, Pinch, Suppressed };
@@ -625,6 +666,8 @@ PageView::PageView(QWidget *parent, Okular::Document *document)
     viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
     viewport()->setAttribute(Qt::WA_NoSystemBackground);
     viewport()->setMouseTracking(true);
+    viewport()->setTabletTracking(true);
+    setTabletTracking(true);
     viewport()->setAutoFillBackground(false);
 
     d->scroller = QScroller::scroller(viewport());
@@ -1406,8 +1449,7 @@ void PageView::createAnnotationsVideoWidgets(PageViewItem *item, const QList<Oku
 void PageView::notifySetup(const QList<Okular::Page *> &pageSet, int setupFlags)
 {
     d->cancelTouch();
-    d->erasePage = -1;
-    d->erasePath.clear();
+    d->cancelErase();
     hideLinkPreview();
 
     bool documentChanged = setupFlags & Okular::DocumentObserver::DocumentChanged;
@@ -1998,8 +2040,8 @@ bool PageView::event(QEvent *event)
     if (event->type() == QEvent::WindowDeactivate) {
         d->cancelTouch();
         d->penDown = false;
-        d->erasePage = -1;
-        d->erasePath.clear();
+        d->penHover.clear();
+        d->cancelErase();
     }
     if (event->type() == QEvent::WindowDeactivate && d->temporaryInk) {
         d->penDown = false;
@@ -2276,6 +2318,15 @@ void PageView::paintEvent(QPaintEvent *pe)
             }
         }
     }
+    if (!d->erasePreview.isEmpty()) {
+        screenPainter.setRenderHint(QPainter::Antialiasing);
+        screenPainter.setBrush(Qt::NoBrush);
+        screenPainter.setClipRect(d->eraseGeometry);
+        screenPainter.setPen(QPen(QColor(255, 250, 245, 190), 7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        screenPainter.drawPath(d->erasePreview);
+        screenPainter.setPen(QPen(QColor(235, 45, 62, 235), 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        screenPainter.drawPath(d->erasePreview);
+    }
 }
 
 void PageView::drawTableDividers(QPainter *screenPainter)
@@ -2466,51 +2517,82 @@ void PageView::inputMethodEvent(QInputMethodEvent *e)
     Q_UNUSED(e)
 }
 
-// Commit on release so a single Undo restores the whole gesture.
-void PageViewPrivate::finishErase()
+void PageViewPrivate::cancelErase()
 {
-    const int pageNumber = erasePage;
     erasePage = -1;
-    QPolygonF path;
-    path.swap(erasePath);
-    const auto *page = document->page(pageNumber);
-    if (!page || path.isEmpty() || !document->isAllowed(Okular::AllowNotes)) {
+    eraseHits.clear();
+    if (!erasePreview.isEmpty()) {
+        erasePreview = QPainterPath();
+        q->viewport()->update();
+    }
+}
+
+void PageViewPrivate::extendErase(const QPointF &pos)
+{
+    const auto *page = document->page(erasePage);
+    if (!page || !document->isAllowed(Okular::AllowNotes)) {
+        cancelErase();
         return;
     }
 
+    // Only sample the newest segment. The preview and the final undo command
+    // share one hit set, so a stroke cannot disappear without being marked.
+    const QPoint origin = eraseGeometry.topLeft();
     const int width = eraseGeometry.width();
     const int height = eraseGeometry.height();
-    path.translate(-eraseGeometry.topLeft());
-    constexpr int radius = 6; // logical pixels
-    const QRectF sweep = path.boundingRect().adjusted(-radius, -radius, radius, radius);
-    QList<Okular::Annotation *> hits;
+    const QLineF segment(lastErasePoint - origin, pos - origin);
+    lastErasePoint = pos;
+    constexpr int radius = 6;
+    const QRectF sweep = QRectF(segment.p1(), segment.p2()).normalized().adjusted(-radius, -radius, radius, radius);
+    const int steps = qMax(1, qCeil(segment.length() / (radius / 2)));
     for (const auto *rect : page->objectRects()) {
         if (rect->objectType() != Okular::ObjectRect::OAnnotation || !sweep.intersects(rect->boundingRect(width, height))) {
             continue;
         }
         auto *ann = static_cast<const Okular::AnnotationObjectRect *>(rect)->annotation();
-        if (!ann || ann->subType() != Okular::Annotation::AInk || (ann->flags() & Okular::Annotation::Hidden) || !document->canRemovePageAnnotation(ann)) {
+        if (!ann || eraseHits.contains(ann) || ann->subType() != Okular::Annotation::AInk || (ann->flags() & Okular::Annotation::Hidden) || !document->canRemovePageAnnotation(ann)) {
             continue;
         }
-
-        // Bounding boxes alone would also erase hollow shapes. Test the actual stroke.
-        QPointF previous = path.first();
-        for (const QPointF &point : path) {
-            const QLineF segment(previous, point);
-            const int steps = qMax(1, qCeil(segment.length() / (radius / 2)));
-            for (int i = 1; i <= steps; ++i) {
-                const QPointF local = segment.pointAt(double(i) / steps);
-                if (rect->distanceSqr(local.x() / width, local.y() / height, width, height) <= radius * radius) {
-                    hits.append(ann);
-                    break;
+        for (int i = 1; i <= steps; ++i) {
+            const QPointF local = segment.pointAt(double(i) / steps);
+            if (rect->distanceSqr(local.x() / width, local.y() / height, width, height) > radius * radius) {
+                continue;
+            }
+            const auto paths = static_cast<Okular::InkAnnotation *>(ann)->transformedInkPaths();
+            for (const auto &path : paths) {
+                bool first = true;
+                for (const auto &pt : path) {
+                    const QPointF pixel = origin + QPointF(pt.x * width, pt.y * height);
+                    if (first) {
+                        erasePreview.moveTo(pixel);
+                        first = false;
+                    } else {
+                        erasePreview.lineTo(pixel);
+                    }
                 }
             }
-            if (!hits.isEmpty() && hits.last() == ann) {
-                break;
-            }
-            previous = point;
+            eraseHits.insert(ann);
+            q->viewport()->update();
+            break;
         }
     }
+}
+
+void PageViewPrivate::finishErase()
+{
+    const int pageNumber = erasePage;
+    const auto *page = document->page(pageNumber);
+    QList<Okular::Annotation *> hits;
+    if (page && document->isAllowed(Okular::AllowNotes)) {
+        // Recheck membership and permissions in case of Undo during the gesture.
+        const auto annotations = page->annotations();
+        for (auto *ann : annotations) {
+            if (eraseHits.contains(ann) && ann->subType() == Okular::Annotation::AInk && !(ann->flags() & Okular::Annotation::Hidden) && document->canRemovePageAnnotation(ann)) {
+                hits.append(ann);
+            }
+        }
+    }
+    cancelErase();
     if (!hits.isEmpty()) {
         document->removePageAnnotations(pageNumber, hits);
     }
@@ -2538,16 +2620,24 @@ void PageView::tabletEvent(QTabletEvent *e)
     const bool barrel = buttons.testFlag(Qt::RightButton) || buttons.testFlag(Qt::MiddleButton);
     const bool eraser = e->pointerType() == QPointingDevice::PointerType::Eraser;
     const bool pen = e->pointerType() == QPointingDevice::PointerType::Pen;
+    if ((pen || eraser) && (d->temporaryInk || (d->aMouseNormal && d->aMouseNormal->isChecked()))) {
+        d->penHover.showOn(viewport());
+        if (!tip && !d->penDown && d->erasePage < 0 && e->type() == QEvent::TabletMove) {
+            e->accept();
+            return;
+        }
+    } else {
+        d->penHover.clear();
+    }
     if (d->erasePage >= 0) {
         e->accept();
         if (tip && (barrel || eraser) && e->type() != QEvent::TabletRelease) {
             const QPointF pos = contentAreaPoint(e->position());
             const auto *item = pickItemOnPoint(pos.x(), pos.y());
             if (item && item->pageNumber() == d->erasePage && item->uncroppedGeometry() == d->eraseGeometry) {
-                d->erasePath.append(pos);
+                d->extendErase(pos);
             } else {
-                d->erasePage = -1;
-                d->erasePath.clear();
+                d->cancelErase();
             }
             return;
         }
@@ -2563,7 +2653,8 @@ void PageView::tabletEvent(QTabletEvent *e)
             if (item && item->uncroppedGeometry().isValid()) {
                 d->erasePage = item->pageNumber();
                 d->eraseGeometry = item->uncroppedGeometry();
-                d->erasePath = {pos};
+                d->lastErasePoint = pos;
+                d->extendErase(pos);
             }
         }
         return;
@@ -2635,6 +2726,9 @@ void PageView::continuousZoomEnd()
 
 void PageView::mouseMoveEvent(QMouseEvent *e)
 {
+    if (e->pointingDevice()->type() == QInputDevice::DeviceType::Mouse && e->source() == Qt::MouseEventNotSynthesized) {
+        d->penHover.clear();
+    }
     d->previousMouseMovePos = e->globalPosition();
 
     // don't perform any mouse action when no document is shown
@@ -3832,6 +3926,9 @@ void PageView::wheelEvent(QWheelEvent *e)
 
 bool PageView::viewportEvent(QEvent *e)
 {
+    if (e->type() == QEvent::Leave || e->type() == QEvent::Hide) {
+        d->penHover.clear();
+    }
     if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchUpdate || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel) {
         auto *touch = static_cast<QTouchEvent *>(e);
         if (touch->deviceType() != QInputDevice::DeviceType::TouchScreen) {
