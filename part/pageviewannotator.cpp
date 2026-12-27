@@ -1023,7 +1023,13 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
     const QRect paintRect = m_engine->event(eventType, button, modifiers, nX, nY, itemRect.width(), itemRect.height(), m_lockedItem->page());
 
     // 3. update absolute extents rect and send paint event(s)
-    if (paintRect.isValid()) {
+    if (paintRect.isValid() && modifiers.pressure >= 0 && dynamic_cast<SmoothPathEngine *>(m_engine)) {
+        // Qt coalesces updates. Keep the whole stroke available to the painter,
+        // but invalidate only the changed segments instead of the entire stroke.
+        modifiedRect = paintRect.translated(itemRect.topLeft());
+        m_lastDrawnRect |= modifiedRect;
+        m_pageView->viewport()->update(modifiedRect.translated(-m_pageView->contentAreaPosition()));
+    } else if (paintRect.isValid()) {
         // 3.1. unite old and new painting regions
         QRegion compoundRegion(m_lastDrawnRect);
         m_lastDrawnRect = paintRect;
@@ -1119,6 +1125,10 @@ QRect PageViewAnnotator::routeTabletEvent(QTabletEvent *e, PageViewItem *item, c
 
     // figure out the event type and button
     AnnotatorEngine::decodeEvent(e, &eventType, &button);
+
+    if (e->pointingDevice()->capabilities().testFlag(QInputDevice::Capability::Pressure)) {
+        modifiers.pressure = qBound(0.0, e->pressure(), 1.0);
+    }
 
     // Constrain angle if action checked XOR shift button pressed.
     modifiers.constrainRatioAndAngle = (bool(constrainRatioAndAngleActive()) != bool(e->modifiers() & Qt::ShiftModifier));

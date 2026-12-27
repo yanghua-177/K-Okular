@@ -14,6 +14,9 @@
 
 // local includes
 #include "core/annotations.h"
+#include "core/page.h"
+#include <algorithm>
+#include <cmath>
 
 AnnotatorEngine::AnnotatorEngine(const QDomElement &engineElement)
     : m_engineElement(engineElement)
@@ -103,11 +106,86 @@ SmoothPathEngine::SmoothPathEngine(const QDomElement &engineElement)
     }
 }
 
-QRect SmoothPathEngine::event(EventType type, Button button, Modifiers /*modifiers*/, double nX, double nY, double xScale, double yScale, const Okular::Page * /*page*/)
+QRect SmoothPathEngine::event(EventType type, Button button, Modifiers modifiers, double nX, double nY, double xScale, double yScale, const Okular::Page *page)
 {
     // only proceed if pressing left button
     if (button != Left) {
         return QRect();
+    }
+
+    if (page && page->width() > 0 && page->height() > 0 && xScale > 0 && yScale > 0 && modifiers.pressure >= 0 && m_annotElement.attribute(QStringLiteral("type")) == QLatin1String("Ink")) {
+        if (type == Press) {
+            points.clear();
+            widths.clear();
+            blockBounds.clear();
+            pageWidth = page->width();
+            pageHeight = page->height();
+            totalRect = Okular::NormalizedRect(nX, nY, nX, nY);
+        } else if (points.isEmpty()) {
+            return {};
+        }
+
+        const double base = qMax(0.1, m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toDouble());
+        const int pad = qCeil(base * xScale / pageWidth) + 3;
+        const QPointF current(nX * xScale, nY * yScale);
+        QRectF dirty(current, QSizeF(1, 1));
+        const double target = base * (0.48 + 1.22 * modifiers.pressure);
+        // The tip follows the newest sample immediately. Only smooth the previous
+        // vertex, and preserve deliberate corners and both stroke endpoints.
+        if (!points.isEmpty()) {
+            const auto &prev = points.constLast();
+            const QPointF b(prev.x * xScale, prev.y * yScale);
+            dirty |= QRectF(b, QSizeF(1, 1));
+            if (points.size() >= 2 && current != b) {
+                const auto &prior = points.at(points.size() - 2);
+                const QPointF a(prior.x * xScale, prior.y * yScale);
+                const QPointF ab = b - a, bc = current - b;
+                const double product = std::hypot(ab.x(), ab.y()) * std::hypot(bc.x(), bc.y());
+                if (product > 0 && QPointF::dotProduct(ab, bc) > 0.25 * product) {
+                    const QPointF shift = (bc - ab) * 0.18;
+                    const QPointF smooth = b + shift / qMax(1.0, std::hypot(shift.x(), shift.y()) / 1.5);
+                    points.last() = Okular::NormalizedPoint(smooth.x() / xScale, smooth.y() / yScale);
+                    dirty |= QRectF(a, QSizeF(1, 1));
+                }
+            }
+            if (type == Release) {
+                if (current != b) {
+                    points.append(Okular::NormalizedPoint(nX, nY));
+                    widths.append(double(widths.constLast()));
+                }
+                if (points.size() == 1) {
+                    // A dot needs a short segment for readers that ignore singletons.
+                    points.append(Okular::NormalizedPoint(nX + (nX < 0.5 ? 0.01 : -0.01) / pageWidth, nY));
+                    widths.append(double(widths.constLast()));
+                }
+                m_creationCompleted = true;
+            }
+        }
+        if (type != Release) {
+            const double width = widths.isEmpty() ? target : 0.60 * target + 0.40 * widths.constLast();
+            if (!points.isEmpty() && points.constLast().x == nX && points.constLast().y == nY) {
+                widths.last() = width;
+            } else {
+                points.append(Okular::NormalizedPoint(nX, nY));
+                widths.append(width);
+            }
+        }
+        totalRect.left = qMin(totalRect.left, nX);
+        totalRect.right = qMax(totalRect.right, nX);
+        totalRect.top = qMin(totalRect.top, nY);
+        totalRect.bottom = qMax(totalRect.bottom, nY);
+        // Index blocks in normalized coordinates for clipped, zoom-independent repainting.
+        const int block = (points.size() - 1) / blockSize;
+        if (block == blockBounds.size()) {
+            blockBounds.append(QRectF());
+        }
+        const QRectF bounds(dirty.x() / xScale, dirty.y() / yScale, dirty.width() / xScale, dirty.height() / yScale);
+        blockBounds[block] |= bounds;
+        if (block > 0 && (points.size() - 1) % blockSize == 0) {
+            blockBounds[block - 1] |= bounds;
+        }
+        const QRect region = type == Release ? totalRect.geometry(int(xScale), int(yScale)) : dirty.toAlignedRect();
+        return region.adjusted(-pad, -pad, pad, pad);
     }
 
     // start operation
@@ -153,10 +231,40 @@ QRect SmoothPathEngine::event(EventType type, Button button, Modifiers /*modifie
     return QRect();
 }
 
-void SmoothPathEngine::paint(QPainter *painter, double xScale, double yScale, const QRect & /*clipRect*/)
+void SmoothPathEngine::paint(QPainter *painter, double xScale, double yScale, const QRect &clipRect)
 {
     const double penWidth = m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toInt();
     const qreal opacity = m_annotElement.attribute(QStringLiteral("opacity"), QStringLiteral("1.0")).toDouble();
+
+    if (!widths.isEmpty()) {
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setOpacity(opacity);
+        const double scale = xScale / pageWidth;
+        const double margin = 2 + scale * m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toDouble();
+        const QRectF clip((clipRect.x() - margin) / xScale, (clipRect.y() - margin) / yScale,
+                          (clipRect.width() + 2 * margin) / xScale, (clipRect.height() + 2 * margin) / yScale);
+        const QColor color = m_annotElement.hasAttribute(QStringLiteral("color")) ? QColor(m_annotElement.attribute(QStringLiteral("color"))) : m_engineColor;
+        for (int block = 0; block < blockBounds.size(); ++block) {
+            if (!blockBounds.at(block).intersects(clip)) {
+                continue;
+            }
+            const int begin = block * blockSize;
+            const int end = qMin(begin + blockSize, int(points.size()));
+            const auto &start = points.at(qMax(0, begin - 1));
+            QPointF prev(start.x * xScale, start.y * yScale);
+            for (int i = begin; i < end; ++i) {
+                const QPointF tip(points.at(i).x * xScale, points.at(i).y * yScale);
+                painter->setPen(QPen(color, widths.at(i) * scale, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                if (i == 0) {
+                    painter->drawPoint(tip);
+                } else {
+                    painter->drawLine(prev, tip);
+                }
+                prev = tip;
+            }
+        }
+        return;
+    }
 
     // use engine's color for painting
     const SmoothPath path(points, QPen(m_engineColor, penWidth), opacity, compositionMode);
@@ -184,6 +292,38 @@ void SmoothPath::paint(QPainter *painter, double xScale, double yScale) const
     }
 }
 
+// PDF Ink has one border width per annotation. Parallel subpaths keep a variable
+// silhouette while preserving one selectable, undoable annotation per stroke.
+void SmoothPathEngine::savePressurePaths(Okular::InkAnnotation *ink)
+{
+    const auto range = std::minmax_element(widths.cbegin(), widths.cend());
+    const double narrow = *range.first;
+    const double wide = *range.second;
+    const int bands = wide - narrow < 0.04 ? 0 : qCeil((wide - narrow) / (1.6 * narrow));
+    QList<QList<Okular::NormalizedPoint>> paths;
+    paths.append(points);
+    for (int band = 1; band <= bands; ++band) {
+        QList<Okular::NormalizedPoint> left, right;
+        left.reserve(points.size());
+        right.reserve(points.size());
+        for (int i = 0; i < points.size(); ++i) {
+            const auto &a = points.at(qMax(0, i - 1));
+            const auto &b = points.at(qMin(int(points.size()) - 1, i + 1));
+            const double dx = (b.x - a.x) * pageWidth, dy = (b.y - a.y) * pageHeight;
+            const double k = (widths.at(i) - narrow) * band / (2 * bands * qMax(0.00001, std::hypot(dx, dy)));
+            const auto &pt = points.at(i);
+            left.append(Okular::NormalizedPoint(qBound(0.0, pt.x - dy * k / pageWidth, 1.0), qBound(0.0, pt.y + dx * k / pageHeight, 1.0)));
+            right.append(Okular::NormalizedPoint(qBound(0.0, pt.x + dy * k / pageWidth, 1.0), qBound(0.0, pt.y - dx * k / pageHeight, 1.0)));
+        }
+        paths << left << right;
+    }
+    ink->style().setWidth(narrow);
+    ink->setInkPaths(paths);
+    const double x = wide / (2 * pageWidth), y = wide / (2 * pageHeight);
+    ink->setBoundingRectangle(Okular::NormalizedRect(qMax(0.0, totalRect.left - x), qMax(0.0, totalRect.top - y),
+                                                     qMin(1.0, totalRect.right + x), qMin(1.0, totalRect.bottom + y)));
+}
+
 QList<Okular::Annotation *> SmoothPathEngine::end()
 {
     m_creationCompleted = false;
@@ -204,12 +344,12 @@ QList<Okular::Annotation *> SmoothPathEngine::end()
         if (m_annotElement.hasAttribute(QStringLiteral("width"))) {
             ann->style().setWidth(m_annotElement.attribute(QStringLiteral("width")).toDouble());
         }
-        // fill points
-        QList<QList<Okular::NormalizedPoint>> list = ia->inkPaths();
-        list.append(points);
-        ia->setInkPaths(list);
-        // set boundaries
-        ia->setBoundingRectangle(totalRect);
+        if (!widths.isEmpty()) {
+            savePressurePaths(ia);
+        } else {
+            ia->setInkPaths({points});
+            ia->setBoundingRectangle(totalRect);
+        }
     }
 
     // safety check

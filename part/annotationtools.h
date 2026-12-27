@@ -20,6 +20,7 @@ class PageViewItem;
 namespace Okular
 {
 class Annotation;
+class InkAnnotation;
 class Page;
 }
 
@@ -40,6 +41,7 @@ public:
     enum Button { None, Left, Right };
     /** To tell the annotator engine about modifier keys and other special wishes */
     struct Modifiers {
+        float pressure = -1; // negative for mouse input and devices without pressure
         bool constrainRatioAndAngle = false; ///< Whether the engine shall snap to certain angles, if supported.
     };
 
@@ -112,6 +114,12 @@ public:
 private:
     // data
     QList<Okular::NormalizedPoint> points;
+    QList<double> widths;
+    static constexpr int blockSize = 32;
+    QList<QRectF> blockBounds;
+    double pageWidth = 0;
+    double pageHeight = 0;
+    void savePressurePaths(Okular::InkAnnotation *ink);
     Okular::NormalizedRect totalRect;
     Okular::NormalizedPoint lastPoint;
     QPainter::CompositionMode compositionMode;
