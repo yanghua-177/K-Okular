@@ -434,6 +434,7 @@ public:
     bool rtl_Mode = false;
     // Keep track of whether tablet pen is currently pressed down
     bool penDown = false;
+    bool temporaryInk = false;
 
     // Keep track of mouse over link object
     const Okular::ObjectRect *mouseOverLinkObject = nullptr;
@@ -1016,6 +1017,7 @@ void PageView::setupActions(KActionCollection *ac)
             selectionClear();
             textSelectionClear();
         } else {
+            d->temporaryInk = false;
             switch (d->mouseMode) {
             case Okular::Settings::EnumMouseMode::Browse:
                 d->aMouseNormal->setChecked(true);
@@ -1964,6 +1966,10 @@ void PageView::setCapability(ViewCapability capability, const QVariant &option)
 // BEGIN widget events
 bool PageView::event(QEvent *event)
 {
+    if (event->type() == QEvent::WindowDeactivate && d->temporaryInk) {
+        d->penDown = false;
+        d->annotator->detachAnnotation();
+    }
     if (event->type() == QEvent::Gesture) {
         return gestureEvent(static_cast<QGestureEvent *>(event));
     } else if (event->type() == QEvent::NativeGesture) {
@@ -2436,6 +2442,19 @@ void PageView::tabletEvent(QTabletEvent *e)
     // Determine pen state
     bool penReleased = false;
     if (e->type() == QEvent::TabletPress) {
+        // Only borrow the freehand tool in Browse mode. Respect manual tools and PDF permissions.
+        if (d->annotator && !d->annotator->active() && d->aMouseNormal && d->aMouseNormal->isChecked()
+            && e->pointerType() == QPointingDevice::PointerType::Pen && e->button() == Qt::LeftButton) {
+            const QPointF pos = contentAreaPoint(e->position());
+            QAction *ink = actionCollection()->action(QStringLiteral("annotation_freehand_line"));
+            if (ink && ink->isEnabled() && pickItemOnPoint(pos.x(), pos.y())) {
+                constexpr int inkId = 8; // part/data/tools.xml
+                if (d->annotator->builtinTool(inkId).attribute(QStringLiteral("type")) == QStringLiteral("ink")) {
+                    d->annotator->selectBuiltinTool(inkId, PageViewAnnotator::ShowTip::No);
+                    d->temporaryInk = d->annotator->active();
+                }
+            }
+        }
         d->penDown = true;
     }
     if (e->type() == QEvent::TabletRelease) {
@@ -2455,6 +2474,10 @@ void PageView::tabletEvent(QTabletEvent *e)
 
         // routeTabletEvent will accept or ignore event as appropriate
         d->annotator->routeTabletEvent(e, pageItem, localOriginInGlobal);
+        if (d->temporaryInk && penReleased) {
+            d->annotator->detachAnnotation();
+            e->accept();
+        }
     } else {
         e->ignore();
     }
@@ -3679,6 +3702,12 @@ void PageView::wheelEvent(QWheelEvent *e)
 
 bool PageView::viewportEvent(QEvent *e)
 {
+    // Mouse events synthesized from touch must never extend the stylus stroke.
+    if (d->temporaryInk && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove
+                            || e->type() == QEvent::MouseButtonRelease || e->type() == QEvent::MouseButtonDblClick)) {
+        e->accept();
+        return true;
+    }
     if (e->type() == QEvent::Leave) {
         hideLinkPreview();
     }
