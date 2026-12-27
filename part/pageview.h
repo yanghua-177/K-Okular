@@ -161,6 +161,7 @@ public Q_SLOTS:
     PageView::FinishSigningResult finishSigning();
 
 Q_SIGNALS:
+    void viewModeChanged(int mode);
     void rightClick(const Okular::Page *, const QPoint);
     void mouseBackButtonClick();
     void mouseForwardButtonClick();
@@ -228,6 +229,7 @@ private:
     void updateZoomActionsEnabledStatus();
     // update view mode (single, facing...)
     void updateViewMode(const int nr);
+    void saveZoomPreference();
     bool previewViewportForLink(const Okular::Action *link, Okular::DocumentViewport *viewport) const;
     void updateLinkPreview(const Okular::ObjectRect *linkObject, const QPoint eventPos);
     void hideLinkPreview();

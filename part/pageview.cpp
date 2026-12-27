@@ -456,6 +456,7 @@ public:
     KToggleAction *aZoomFitPage = nullptr;
     KToggleAction *aZoomAutoFit = nullptr;
     KActionMenu *aViewModeMenu = nullptr;
+    int viewMode = Okular::Settings::viewMode();
     QActionGroup *viewModeActionGroup = nullptr;
     ColorModeMenu *aColorModeMenu = nullptr;
     KToggleAction *aViewContinuous = nullptr;
@@ -887,8 +888,17 @@ void PageView::setupViewerActions(KActionCollection *ac)
     ac->addAction(QStringLiteral("view_auto_fit"), d->aZoomAutoFit);
     connect(d->aZoomAutoFit, &QAction::toggled, this, &PageView::slotAutoFitToggled);
 
+    // Only explicit choices become defaults. Restoring a document also
+    // toggles these actions, but never emits triggered().
+    d->aZoomFitWidth->setChecked(d->zoomMode == ZoomFitWidth);
+    d->aZoomFitPage->setChecked(d->zoomMode == ZoomFitPage);
+    d->aZoomAutoFit->setChecked(d->zoomMode == ZoomFitAuto);
+    for (QAction *action : QList<QAction *>{d->aZoomFitWidth, d->aZoomFitPage, d->aZoomAutoFit, d->aZoomActual, d->aZoomIn, d->aZoomOut}) {
+        connect(action, &QAction::triggered, this, &PageView::saveZoomPreference);
+    }
+
     d->aFitWindowToPage = new QAction(QIcon::fromTheme(QStringLiteral("zoom-fit-width")), i18n("Fit Wi&ndow to Page"), this);
-    d->aFitWindowToPage->setEnabled(Okular::Settings::viewMode() == (int)Okular::Settings::EnumViewMode::Single);
+    d->aFitWindowToPage->setEnabled(d->viewMode == (int)Okular::Settings::EnumViewMode::Single);
     ac->setDefaultShortcut(d->aFitWindowToPage, QKeySequence(Qt::CTRL | Qt::Key_J));
     ac->addAction(QStringLiteral("fit_window_to_page"), d->aFitWindowToPage);
     connect(d->aFitWindowToPage, &QAction::triggered, this, &PageView::slotFitWindowToPage);
@@ -914,7 +924,7 @@ void PageView::setupViewerActions(KActionCollection *ac)
     addViewMode(new QAction(QIcon::fromTheme(QStringLiteral("view-pages-overview")), i18nc("@item:inmenu", "&Overview"), this), QStringLiteral("view_render_mode_overview"), Okular::Settings::EnumViewMode::Summary);
     const QList<QAction *> viewModeActions = d->viewModeActionGroup->actions();
     for (QAction *viewModeAction : viewModeActions) {
-        if (viewModeAction->data().toInt() == Okular::Settings::viewMode()) {
+        if (viewModeAction->data().toInt() == d->viewMode) {
             viewModeAction->setChecked(true);
             break;
         }
@@ -928,6 +938,10 @@ void PageView::setupViewerActions(KActionCollection *ac)
     ac->addAction(QStringLiteral("view_continuous"), d->aViewContinuous);
     connect(d->aViewContinuous, &QAction::toggled, this, &PageView::slotContinuousToggled);
     d->aViewContinuous->setChecked(Okular::Settings::viewContinuous());
+    connect(d->aViewContinuous, &QAction::triggered, this, [](bool on) {
+        Okular::Settings::setViewContinuous(on);
+        Okular::Settings::self()->save();
+    });
 
     // Reading direction toggle action. (Checked means RTL, unchecked means LTR.)
     d->aReadingDirection = new KToggleAction(QIcon::fromTheme(QStringLiteral("format-text-direction-rtl")), i18nc("@action page layout", "Use Right to Left Reading Direction"), this);
@@ -1149,6 +1163,7 @@ void PageView::setupActions(KActionCollection *ac)
         const double value = QInputDialog::getDouble(this,i18n("Zoom"),i18n("Zoom (%)"),d->zoomFactor*100,10,6400,1,&ok);
         if (ok && d->document->pages()) {
             zoomWithFixedCenter(ZoomRefreshCurrent,viewport()->rect().center(),value/100);
+            saveZoomPreference();
         }
     };
     d->inkToolbar->busy = [this] {
@@ -1158,14 +1173,13 @@ void PageView::setupActions(KActionCollection *ac)
 
 bool PageView::canFitPageWidth() const
 {
-    return Okular::Settings::viewMode() != Okular::Settings::EnumViewMode::Single || d->zoomMode != ZoomFitWidth;
+    return d->viewMode != Okular::Settings::EnumViewMode::Single || d->zoomMode != ZoomFitWidth;
 }
 
 void PageView::fitPageWidth(int page)
 {
     // zoom: Fit Width, columns: 1. setActions + relayout + setPage + update
     d->zoomMode = ZoomFitWidth;
-    Okular::Settings::setViewMode(Okular::Settings::EnumViewMode::Single);
     d->aZoomFitWidth->setChecked(true);
     d->aZoomFitPage->setChecked(false);
     d->aZoomAutoFit->setChecked(false);
@@ -1252,7 +1266,7 @@ void PageView::reparseConfig()
         setVerticalScrollBarPolicy(scrollBarMode);
     }
 
-    if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Summary && ((int)Okular::Settings::viewColumns() != d->setting_viewCols)) {
+    if (d->viewMode == Okular::Settings::EnumViewMode::Summary && ((int)Okular::Settings::viewColumns() != d->setting_viewCols)) {
         d->setting_viewCols = Okular::Settings::viewColumns();
 
         slotRelayoutPages();
@@ -2135,8 +2149,10 @@ void PageView::setCapability(ViewCapability capability, const QVariant &option)
         bool ok = true;
         int mode = option.toInt(&ok);
         if (ok) {
-            if (mode >= 0 && mode < 3) {
-                updateZoom((ZoomMode)mode);
+            // The fixed factor came from View::Zoom. ZoomFixed here would
+            // parse the toolbar text instead, potentially rounding the saved value.
+            if (mode >= ZoomFitWidth && mode <= ZoomFitAuto) {
+                updateZoom(static_cast<ZoomMode>(mode));
             }
         }
         break;
@@ -2699,9 +2715,66 @@ static bool isErasableMark(const Okular::Annotation *ann)
     if (!ann || (ann->flags() & Okular::Annotation::Hidden)) {
         return false;
     }
-    return ann->subType() == Okular::Annotation::AInk
+    return ann->subType() == Okular::Annotation::AInk || ann->subType() == Okular::Annotation::ALine || ann->subType() == Okular::Annotation::AGeom
         || (ann->subType() == Okular::Annotation::AHighlight
             && static_cast<const Okular::HighlightAnnotation *>(ann)->highlightType() == Okular::HighlightAnnotation::Highlight);
+}
+
+// Shapes stay editable PDF objects. Use the same outline for hit testing and preview.
+static QPainterPath shapeOutline(const Okular::Annotation *ann, const QRect &geometry, double stroke, bool &filled)
+{
+    QPainterPath path;
+    if (ann->subType() == Okular::Annotation::AGeom) {
+        const auto *geom = static_cast<const Okular::GeomAnnotation *>(ann);
+        const auto bounds = geom->transformedBoundingRectangle();
+        QRectF rect(geometry.x() + bounds.left * geometry.width(), geometry.y() + bounds.top * geometry.height(),
+                    (bounds.right - bounds.left) * geometry.width(), (bounds.bottom - bounds.top) * geometry.height());
+        const double inset = qMin(stroke / 2, qMin(rect.width(), rect.height()) / 3);
+        rect.adjust(inset, inset, -inset, -inset);
+        filled = geom->geometricalInnerColor().isValid() && geom->geometricalInnerColor().alpha() > 0;
+        if (geom->geometricalType() == Okular::GeomAnnotation::InscribedCircle) {
+            path.addEllipse(rect);
+        } else {
+            path.addRect(rect);
+        }
+        return path;
+    }
+
+    const auto *line = static_cast<const Okular::LineAnnotation *>(ann);
+    QPolygonF points;
+    for (const auto &point : line->transformedLinePoints()) {
+        points << InkCut::pixel(point, geometry);
+    }
+    if (points.size() < 2) {
+        return path;
+    }
+    path.addPolygon(points);
+    if (line->lineClosed()) {
+        path.closeSubpath();
+        filled = line->lineInnerColor().isValid() && line->lineInnerColor().alpha() > 0;
+    } else {
+        using Line = Okular::LineAnnotation;
+        const auto arrow = [&](const QPointF &tip, const QPointF &next, Line::TermStyle style) {
+            if (style != Line::OpenArrow && style != Line::ClosedArrow) {
+                return;
+            }
+            const QLineF axis(tip, next);
+            if (axis.isNull()) {
+                return;
+            }
+            const QPointF base = axis.pointAt(qMin(1., 6 * stroke / axis.length()));
+            const QPointF wing = QPointF(-axis.dy(), axis.dx()) * (3 * stroke / axis.length());
+            path.moveTo(base + wing);
+            path.lineTo(tip);
+            path.lineTo(base - wing);
+            if (style == Line::ClosedArrow) {
+                path.closeSubpath();
+            }
+        };
+        arrow(points.first(), points.at(1), line->lineStartStyle());
+        arrow(points.last(), points.at(points.size() - 2), line->lineEndStyle());
+    }
+    return path;
 }
 
 void PageViewPrivate::extendErase(const QPointF &pos)
@@ -2742,14 +2815,41 @@ void PageViewPrivate::extendErase(const QPointF &pos)
     const QRectF sweep = area ? box.translated(-origin) : QRectF(segment.p1(), segment.p2()).normalized().adjusted(-radius, -radius, radius, radius);
     const int steps = qMax(1, qCeil(segment.length() / (radius / 2)));
     for (const auto *rect : page->objectRects()) {
-        if (rect->objectType() != Okular::ObjectRect::OAnnotation || !sweep.intersects(rect->boundingRect(width, height))) {
+        if (rect->objectType() != Okular::ObjectRect::OAnnotation) {
             continue;
         }
         auto *ann = static_cast<const Okular::AnnotationObjectRect *>(rect)->annotation();
+        const bool shape = ann && (ann->subType() == Okular::Annotation::AGeom || ann->subType() == Okular::Annotation::ALine);
+        const double stroke = shape ? qMax(1., ann->style().width() * width / page->width()) : 0.;
+        const double pad = shape ? 7 * stroke : 0.;
+        if (!sweep.intersects(QRectF(rect->boundingRect(width, height)).adjusted(-pad, -pad, pad, pad))) {
+            continue;
+        }
         if (ann && ann->subType() == Okular::Annotation::AHighlight && inkToolbar && !inkToolbar->eraseHighlights()) {
             continue;
         }
         if (eraseHits.contains(ann) || !isErasableMark(ann) || !document->canRemovePageAnnotation(ann)) {
+            continue;
+        }
+        if (shape) {
+            bool filled = false;
+            const auto outline = shapeOutline(ann, eraseGeometry, stroke, filled);
+            QPainterPathStroker stroker;
+            stroker.setWidth(stroke + (area ? 0 : 2 * radius));
+            stroker.setCapStyle(Qt::RoundCap);
+            stroker.setJoinStyle(Qt::RoundJoin);
+            const auto border = stroker.createStroke(outline);
+            const QPointF start = segment.p1() + origin;
+            QPainterPath trace(start);
+            trace.lineTo(pos);
+            const auto touches = [&](const QPainterPath &target) {
+                return area ? target.intersects(box) : (target.contains(pos) || target.intersects(trace));
+            };
+            if (touches(border) || (filled && touches(outline))) {
+                erasePreview.addPath(outline);
+                eraseHits.insert(ann);
+                q->viewport()->update();
+            }
             continue;
         }
         if (partial && ann->subType() == Okular::Annotation::AInk) {
@@ -4972,7 +5072,7 @@ double PageView::zoomFactorFitMode(ZoomMode mode)
     if (pageCount == 0) {
         return 0;
     }
-    const bool facingCentered = Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::FacingFirstCentered || (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Facing && pageCount == 1);
+    const bool facingCentered = d->viewMode == Okular::Settings::EnumViewMode::FacingFirstCentered || (d->viewMode == Okular::Settings::EnumViewMode::Facing && pageCount == 1);
     const bool overrideCentering = facingCentered && pageCount < 3;
     const int nCols = overrideCentering ? 1 : viewColumns();
     const int rowHeightMargin = Okular::Settings::rowSpacing();
@@ -5219,11 +5319,20 @@ void PageView::updateZoomText()
 
 void PageView::updateViewMode(const int nr)
 {
-    const QList<QAction *> actions = d->viewModeActionGroup->actions();
-    for (QAction *action : actions) {
-        QVariant mode_id = action->data();
-        if (mode_id.toInt() == nr) {
-            action->trigger();
+    // Reading the layout stored in a document must not trigger a user action
+    // and overwrite the preferred layout for unrelated files.
+    if (d->viewMode == nr || !d->viewModeActionGroup) {
+        return;
+    }
+    for (QAction *action : d->viewModeActionGroup->actions()) {
+        if (action->data().toInt() == nr) {
+            d->viewMode = nr;
+            action->setChecked(true);
+            Q_EMIT viewModeChanged(nr);
+            if (!d->items.isEmpty()) {
+                slotRelayoutPages();
+            }
+            return;
         }
     }
 }
@@ -5448,7 +5557,7 @@ void PageView::updateMagnifier(const QPoint p) // scaled point
 
 int PageView::viewColumns() const
 {
-    int vm = Okular::Settings::viewMode();
+    int vm = d->viewMode;
     if (vm == Okular::Settings::EnumViewMode::Single) {
         return 1;
     } else if (vm == Okular::Settings::EnumViewMode::Facing || vm == Okular::Settings::EnumViewMode::FacingFirstCentered) {
@@ -5780,15 +5889,15 @@ void PageView::slotRelayoutPages()
     int viewportWidth = viewport()->width(), viewportHeight = viewport()->height(), fullWidth = 0, fullHeight = 0;
 
     // handle the 'center first page in row' stuff
-    const bool facing = Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Facing && pageCount > 1;
-    const bool facingCentered = Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::FacingFirstCentered || (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Facing && pageCount == 1);
+    const bool facing = d->viewMode == Okular::Settings::EnumViewMode::Facing && pageCount > 1;
+    const bool facingCentered = d->viewMode == Okular::Settings::EnumViewMode::FacingFirstCentered || (d->viewMode == Okular::Settings::EnumViewMode::Facing && pageCount == 1);
     const bool overrideCentering = facingCentered && pageCount < 3;
     const bool centerFirstPage = facingCentered && !overrideCentering;
     const bool facingPages = facing || centerFirstPage;
     const bool centerLastPage = centerFirstPage && pageCount % 2 == 0;
     const bool continuousView = getContinuousMode();
     const int nCols = overrideCentering ? 1 : viewColumns();
-    const bool singlePageViewMode = Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Single;
+    const bool singlePageViewMode = d->viewMode == Okular::Settings::EnumViewMode::Single;
     const int rowHeightMargin = Okular::Settings::rowSpacing();
 
     if (d->aFitWindowToPage) {
@@ -6209,6 +6318,23 @@ void PageView::slotConfigureWebShortcuts()
     job->start();
 }
 
+void PageView::saveZoomPreference()
+{
+    if (d->zoomMode == ZoomFixed) {
+        // CustomZoomFactor accepts 10–500 percent. Larger magnifications
+        // are still stored at full precision in the document history.
+        const int percent = qRound(d->zoomFactor * 100);
+        if (percent < 10 || percent > 500) {
+            return;
+        }
+        Okular::Settings::setCustomZoomFactor(percent);
+        Okular::Settings::setZoomMode(4);
+    } else {
+        Okular::Settings::setZoomMode(d->zoomMode);
+    }
+    Okular::Settings::self()->save();
+}
+
 void PageView::slotZoom()
 {
     if (!d->aZoom->selectableActionGroup()->isEnabled()) {
@@ -6217,6 +6343,7 @@ void PageView::slotZoom()
 
     setFocus();
     updateZoom(ZoomFixed);
+    saveZoomPreference();
 }
 
 void PageView::slotZoomIn()
@@ -6258,12 +6385,10 @@ void PageView::slotAutoFitToggled(bool on)
 void PageView::slotViewMode(QAction *action)
 {
     const int nr = action->data().toInt();
-    if ((int)Okular::Settings::viewMode() != nr) {
+    updateViewMode(nr);
+    if (Okular::Settings::viewMode() != nr) {
         Okular::Settings::setViewMode(nr);
         Okular::Settings::self()->save();
-        if (d->document->pages() > 0) {
-            slotRelayoutPages();
-        }
     }
 }
 

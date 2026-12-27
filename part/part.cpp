@@ -484,6 +484,7 @@ Part::Part(QObject *parent, const QVariantList &args)
     m_signatureInProgressMessage->addAction(finishSigningAction);
     rightLayout->addWidget(m_signatureInProgressMessage);
     m_pageView = new PageView(rightContainer, m_document);
+    connect(m_pageView, &PageView::viewModeChanged, m_thumbnailList, &ThumbnailList::setViewMode);
     rightContainer->setFocusProxy(m_pageView);
     QMetaObject::invokeMethod(m_pageView, "setFocus", Qt::QueuedConnection); // usability setting
     //    m_splitter->setFocusProxy(m_pageView);

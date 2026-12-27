@@ -1468,6 +1468,34 @@ void InkToolbar::updateFileBar()
                 }
             }
         }
+        auto *view = new QToolButton;
+        view->setObjectName(QStringLiteral("inkViewMenu"));
+        view->setAutoRaise(true);
+        view->setText(zh ? QStringLiteral("视图") : i18n("View"));
+        view->setIcon(QIcon::fromTheme(QStringLiteral("view-split-left-right")));
+        view->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        view->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(view);
+        view->setMenu(menu);
+        if (auto *layoutAction = findAction(QStringLiteral("view_render_mode")); layoutAction && layoutAction->menu()) {
+            menu->addActions(layoutAction->menu()->actions());
+        }
+        const auto addViewActions = [&](std::initializer_list<const char *> names) {
+            menu->addSeparator();
+            for (const char *name : names) {
+                if (auto *action = findAction(QString::fromLatin1(name))) {
+                    menu->addAction(action);
+                }
+            }
+        };
+        addViewActions({"view_fit_to_width", "view_fit_to_page", "view_auto_fit", "view_actual_size"});
+        menu->addAction(zh ? QStringLiteral("自定义缩放…") : i18n("Custom zoom…"), this, [this] {
+            if (customZoom) {
+                customZoom();
+            }
+        });
+        addViewActions({"view_orientation_rotate_ccw", "view_orientation_rotate_cw", "view_orientation_original", "rtl_page_layout"});
+        row->addWidget(view);
         auto *settings = new QToolButton;
         settings->setObjectName(QStringLiteral("inkHeaderSettings"));
         settings->setIcon(QIcon::fromTheme(QStringLiteral("configure-toolbars"), QIcon::fromTheme(QStringLiteral("configure"))));

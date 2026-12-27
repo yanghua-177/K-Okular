@@ -63,6 +63,7 @@ public:
     enum ChangePageDirection { Null, Left, Right, Up, Down };
 
     ThumbnailList *q;
+    int m_viewMode = Okular::Settings::viewMode();
     Okular::Document *m_document;
     ThumbnailWidget *m_selected;
     QTimer *m_delayTimer;
@@ -449,6 +450,11 @@ bool ThumbnailList::canUnloadPixmap(int pageNumber) const
 }
 // END DocumentObserver inherited methods
 
+void ThumbnailList::setViewMode(int mode)
+{
+    d->m_viewMode = mode;
+}
+
 void ThumbnailList::updateWidgets()
 {
     // Update all visible widgets
@@ -463,12 +469,12 @@ int ThumbnailListPrivate::getNewPageOffset(int n, ThumbnailListPrivate::ChangePa
 {
     int reason = 1;
     int facingFirst = 0; // facingFirstCentered cornercase
-    if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Facing) {
+    if (m_viewMode == Okular::Settings::EnumViewMode::Facing) {
         reason = 2;
-    } else if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::FacingFirstCentered) {
+    } else if (m_viewMode == Okular::Settings::EnumViewMode::FacingFirstCentered) {
         facingFirst = 1;
         reason = 2;
-    } else if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Summary) {
+    } else if (m_viewMode == Okular::Settings::EnumViewMode::Summary) {
         reason = 3;
     }
     if (dir == ThumbnailListPrivate::Up) {
@@ -849,7 +855,7 @@ void ThumbnailListPrivate::mouseMoveEvent(QMouseEvent *e)
             vp.rePos.normalizedY = origNormalY;
             if (direction == ThumbnailListPrivate::Up) {
                 vp.rePos.normalizedY = 1.0;
-                if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::FacingFirstCentered && !newPageOn) {
+                if (m_viewMode == Okular::Settings::EnumViewMode::FacingFirstCentered && !newPageOn) {
                     if (m_pageCurrentlyGrabbed == 1) {
                         vp.rePos.normalizedX = origNormalX - 0.5;
                     } else {
@@ -863,7 +869,7 @@ void ThumbnailListPrivate::mouseMoveEvent(QMouseEvent *e)
                 }
             } else if (direction == ThumbnailListPrivate::Down) {
                 vp.rePos.normalizedY = 0.0;
-                if (Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::FacingFirstCentered && !m_pageCurrentlyGrabbed) {
+                if (m_viewMode == Okular::Settings::EnumViewMode::FacingFirstCentered && !m_pageCurrentlyGrabbed) {
                     if (origNormalX < 0.5) {
                         vp = Okular::DocumentViewport(--newPageOn);
                         vp.rePos.normalizedX = origNormalX + 0.5;
@@ -876,7 +882,7 @@ void ThumbnailListPrivate::mouseMoveEvent(QMouseEvent *e)
                         vp.rePos.normalizedX = 1.0;
                     }
                 }
-            } else if (Okular::Settings::viewMode() != Okular::Settings::EnumViewMode::Single) {
+            } else if (m_viewMode != Okular::Settings::EnumViewMode::Single) {
                 if (direction == ThumbnailListPrivate::Left) {
                     vp.rePos.normalizedX = 1.0;
                 } else {

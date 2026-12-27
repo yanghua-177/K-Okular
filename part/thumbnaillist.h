@@ -46,6 +46,7 @@ public:
 
     // redraw visible widgets (useful for refreshing contents...)
     void updateWidgets();
+    void setViewMode(int mode);
 
     // show current page in Thumbnails view
     void syncThumbnail();
