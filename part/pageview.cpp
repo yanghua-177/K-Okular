@@ -2322,9 +2322,13 @@ void PageView::paintEvent(QPaintEvent *pe)
         screenPainter.setRenderHint(QPainter::Antialiasing);
         screenPainter.setBrush(Qt::NoBrush);
         screenPainter.setClipRect(d->eraseGeometry);
-        screenPainter.setPen(QPen(QColor(255, 250, 245, 190), 7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        screenPainter.setPen(QPen(Qt::white, 7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         screenPainter.drawPath(d->erasePreview);
-        screenPainter.setPen(QPen(QColor(235, 45, 62, 235), 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        screenPainter.setPen(QPen(QColor(17, 24, 39), 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        screenPainter.drawPath(d->erasePreview);
+        QPen stripe(QColor(75, 240, 255), 3, Qt::CustomDashLine, Qt::FlatCap, Qt::RoundJoin);
+        stripe.setDashPattern({2.5, 1.5});
+        screenPainter.setPen(stripe);
         screenPainter.drawPath(d->erasePreview);
     }
 }
@@ -2527,6 +2531,16 @@ void PageViewPrivate::cancelErase()
     }
 }
 
+static bool isErasableMark(const Okular::Annotation *ann)
+{
+    if (!ann || (ann->flags() & Okular::Annotation::Hidden)) {
+        return false;
+    }
+    return ann->subType() == Okular::Annotation::AInk
+        || (ann->subType() == Okular::Annotation::AHighlight
+            && static_cast<const Okular::HighlightAnnotation *>(ann)->highlightType() == Okular::HighlightAnnotation::Highlight);
+}
+
 void PageViewPrivate::extendErase(const QPointF &pos)
 {
     const auto *page = document->page(erasePage);
@@ -2550,7 +2564,7 @@ void PageViewPrivate::extendErase(const QPointF &pos)
             continue;
         }
         auto *ann = static_cast<const Okular::AnnotationObjectRect *>(rect)->annotation();
-        if (!ann || eraseHits.contains(ann) || ann->subType() != Okular::Annotation::AInk || (ann->flags() & Okular::Annotation::Hidden) || !document->canRemovePageAnnotation(ann)) {
+        if (eraseHits.contains(ann) || !isErasableMark(ann) || !document->canRemovePageAnnotation(ann)) {
             continue;
         }
         for (int i = 1; i <= steps; ++i) {
@@ -2558,17 +2572,26 @@ void PageViewPrivate::extendErase(const QPointF &pos)
             if (rect->distanceSqr(local.x() / width, local.y() / height, width, height) > radius * radius) {
                 continue;
             }
-            const auto paths = static_cast<Okular::InkAnnotation *>(ann)->transformedInkPaths();
-            for (const auto &path : paths) {
-                bool first = true;
-                for (const auto &pt : path) {
-                    const QPointF pixel = origin + QPointF(pt.x * width, pt.y * height);
-                    if (first) {
-                        erasePreview.moveTo(pixel);
-                        first = false;
-                    } else {
-                        erasePreview.lineTo(pixel);
+            if (ann->subType() == Okular::Annotation::AHighlight) {
+                // A multiline highlight is one annotation. Outline each text run separately.
+                const auto &quads = static_cast<const Okular::HighlightAnnotation *>(ann)->highlightQuads();
+                for (const auto &quad : quads) {
+                    QPolygonF outline;
+                    for (int corner = 0; corner < 4; ++corner) {
+                        const auto pt = quad.transformedPoint(corner);
+                        outline << origin + QPointF(pt.x * width, pt.y * height);
                     }
+                    erasePreview.addPolygon(outline);
+                    erasePreview.closeSubpath();
+                }
+            } else {
+                const auto paths = static_cast<const Okular::InkAnnotation *>(ann)->transformedInkPaths();
+                for (const auto &path : paths) {
+                    QPolygonF line;
+                    for (const auto &pt : path) {
+                        line << origin + QPointF(pt.x * width, pt.y * height);
+                    }
+                    erasePreview.addPolygon(line);
                 }
             }
             eraseHits.insert(ann);
@@ -2587,7 +2610,7 @@ void PageViewPrivate::finishErase()
         // Recheck membership and permissions in case of Undo during the gesture.
         const auto annotations = page->annotations();
         for (auto *ann : annotations) {
-            if (eraseHits.contains(ann) && ann->subType() == Okular::Annotation::AInk && !(ann->flags() & Okular::Annotation::Hidden) && document->canRemovePageAnnotation(ann)) {
+            if (eraseHits.contains(ann) && isErasableMark(ann) && document->canRemovePageAnnotation(ann)) {
                 hits.append(ann);
             }
         }
@@ -2620,7 +2643,10 @@ void PageView::tabletEvent(QTabletEvent *e)
     const bool barrel = buttons.testFlag(Qt::RightButton) || buttons.testFlag(Qt::MiddleButton);
     const bool eraser = e->pointerType() == QPointingDevice::PointerType::Eraser;
     const bool pen = e->pointerType() == QPointingDevice::PointerType::Pen;
-    if ((pen || eraser) && (d->temporaryInk || (d->aMouseNormal && d->aMouseNormal->isChecked()))) {
+    const bool browsing = d->aMouseNormal && d->aMouseNormal->isChecked();
+    const auto *freehand = d->actionCollection ? d->actionCollection->action(QStringLiteral("annotation_freehand_line")) : nullptr;
+    const bool writing = d->temporaryInk || (freehand && freehand->isChecked());
+    if ((pen || eraser) && (writing || browsing)) {
         d->penHover.showOn(viewport());
         if (!tip && !d->penDown && d->erasePage < 0 && e->type() == QEvent::TabletMove) {
             e->accept();
@@ -2645,7 +2671,16 @@ void PageView::tabletEvent(QTabletEvent *e)
         d->finishErase();
         return;
     }
-    if (((pen && barrel) || eraser) && d->annotator && !d->annotator->active() && d->aMouseNormal && d->aMouseNormal->isChecked()) {
+    const bool wantsErase = (pen && barrel) || eraser;
+    if (wantsErase && tip && writing && d->penDown && d->annotator && d->annotator->annotating()) {
+        // Finish the open stroke before switching. Never forward the barrel drag as ink.
+        QTabletEvent lift(QEvent::TabletRelease, e->pointingDevice(), e->position(), e->globalPosition(), 0,
+                          e->xTilt(), e->yTilt(), 0, e->rotation(), e->z(), e->modifiers(), Qt::LeftButton, Qt::NoButton);
+        tabletEvent(&lift);
+    }
+    // Borrow the eraser without changing the selected pen, preset or highlight action.
+    if (wantsErase && d->annotator && !d->annotator->signatureMode() && !d->annotator->annotating()
+        && (browsing || writing || d->annotator->active())) {
         e->accept();
         if (tip && e->type() != QEvent::TabletRelease && d->document->isAllowed(Okular::AllowNotes)) {
             const QPointF pos = contentAreaPoint(e->position());
