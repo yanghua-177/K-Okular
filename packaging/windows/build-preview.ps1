@@ -1,0 +1,64 @@
+param(
+    [Parameter(Mandatory)] [string] $BuildRoot,
+    [Parameter(Mandatory)] [string] $OutputDirectory
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:PYTHONUTF8 = '1'
+$env:CRAFT_PACKAGE = 'kde/applications/okular'
+$source = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$sourceOption = "okular.srcDir=" + $source.Replace('\', '/')
+$master = Join-Path $BuildRoot 'craftmaster'
+$craftRoot = Join-Path $BuildRoot 'work'
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+New-Item -ItemType Directory -Force $BuildRoot, $OutputDirectory | Out-Null
+
+if (!(Test-Path $master)) {
+    git clone https://invent.kde.org/packaging/craftmaster.git $master
+}
+git -C $master checkout --detach 8a19d8fcab223b8b27126d98a46ed824b5948665
+
+function Invoke-CraftMaster {
+    python (Join-Path $master 'CraftMaster.py') --config (Join-Path $PSScriptRoot 'CraftMaster.ini') --targets windows-x64 --variables "Root=$craftRoot" @args
+}
+
+Invoke-CraftMaster --setup
+Invoke-CraftMaster -c -i --options virtual.ignored=True --update craft
+Invoke-CraftMaster -c --install-deps okular
+Invoke-CraftMaster -c --no-cache --options $sourceOption okular
+Invoke-CraftMaster -c 7zip
+$packageDir = Join-Path $BuildRoot ([guid]::NewGuid().ToString())
+Invoke-CraftMaster -c --package --options $sourceOption --options "[Packager]Destination=$packageDir" okular
+
+$archives = @(Get-ChildItem -LiteralPath $packageDir -Filter '*.zip' -File)
+if ($archives.Count -ne 1) {
+    throw "Expected one portable ZIP, found $($archives.Count)."
+}
+
+$expanded = Join-Path $packageDir 'smoke'
+Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $expanded
+$exe = Join-Path $expanded 'bin/okular.exe'
+$pdf = Join-Path $source 'autotests/data/simple-multipage.pdf'
+$process = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $pdf) -PassThru
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        Start-Sleep -Milliseconds 500
+        $process.Refresh()
+    } until ($process.HasExited -or $process.MainWindowTitle -like '*simple-multipage.pdf*' -or [DateTime]::UtcNow -ge $deadline)
+    if ($process.HasExited -or $process.MainWindowTitle -notlike '*simple-multipage.pdf*') {
+        throw 'The packaged app did not show the PDF window.'
+    }
+} finally {
+    if (!$process.HasExited) {
+        Stop-Process -InputObject $process
+    }
+}
+
+$revision = git -C $source rev-parse --short HEAD
+$name = "K-Okular-windows-x64-preview-$revision.zip"
+$destination = Join-Path $OutputDirectory $name
+Copy-Item -LiteralPath $archives[0].FullName -Destination $destination
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant()
+"$hash  $name" | Set-Content -Encoding ascii "$destination.sha256"

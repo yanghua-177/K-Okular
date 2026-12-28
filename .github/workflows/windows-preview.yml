@@ -1,0 +1,26 @@
+name: Windows x64 preview
+on:
+  push:
+    branches: [windows/preview]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build, package and open a PDF from the extracted archive
+        shell: pwsh
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K-Okular-windows-x64-preview
+          path: preview/*
+          if-no-files-found: error
