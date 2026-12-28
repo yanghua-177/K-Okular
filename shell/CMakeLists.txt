@@ -22,9 +22,19 @@ ki18n_wrap_ui(okular_SRCS
     welcomescreen.ui)
 
 file(GLOB ICONS_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/../icons/*-apps-okular.png")
-ecm_add_app_icon(okular_SRCS ICONS ${ICONS_SRCS})
+if(WIN32)
+    list(APPEND okular_SRCS "${CMAKE_SOURCE_DIR}/icons/k-okular.rc")
+else()
+    ecm_add_app_icon(okular_SRCS ICONS ${ICONS_SRCS})
+endif()
 
 add_executable(okular ${okular_SRCS})
+
+qt_add_resources(okular "branding"
+    PREFIX "/branding"
+    BASE "${CMAKE_SOURCE_DIR}/icons"
+    FILES "${CMAKE_SOURCE_DIR}/icons/512-apps-okular.png"
+)
 
 target_link_libraries(okular KF6::I18n KF6::Parts KF6::WindowSystem KF6::Crash KF6::IconThemes KF6::KIOGui)
 if (TARGET Qt6::DBus)
