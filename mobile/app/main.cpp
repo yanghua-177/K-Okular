@@ -40,7 +40,7 @@ int main(int argc, char *argv[])
     KAboutData aboutData = okularAboutData();
     KAboutData::setApplicationData(aboutData);
 
-    QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("okular")));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/branding/512-apps-okular.png")));
 
     KCrash::initialize();
 
