@@ -1167,7 +1167,7 @@ void PageView::setupActions(KActionCollection *ac)
         }
     };
     d->inkToolbar->busy = [this] {
-        return d->penDown || d->erasePage >= 0 || d->annotator->annotating() || d->annotator->signatureMode();
+        return d->penDown || d->erasePage >= 0 || d->annotator->drawing() || d->annotator->signatureMode();
     };
 }
 

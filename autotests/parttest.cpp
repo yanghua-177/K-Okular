@@ -24,6 +24,7 @@
 #include "../part/sidebar.h"
 #include "../part/toc.h"
 #include "../settings.h"
+#include <QAbstractButton>
 #include "closedialoghelper.h"
 
 #include <KActionCollection>
@@ -115,6 +116,8 @@ private Q_SLOTS:
     void testCrashTextEditDestroy();
     void testAnnotWindow();
     void testAdditionalActionTriggers();
+    void testFloatingAnnotation_data();
+    void testFloatingAnnotation();
     void testTypewriterAnnotTool();
     void testJumpToPage();
     void testOpenAtPage();
@@ -2240,6 +2243,67 @@ void PartTest::testAdditionalActionTriggers()
     verifyTargetStates(QStringLiteral("pb"), fields, false, false, false, __LINE__);
     QTest::mouseRelease(part.m_pageView->viewport(), Qt::LeftButton, Qt::NoModifier, tfPos);
     verifyTargetStates(QStringLiteral("pb"), fields, false, false, false, __LINE__);
+}
+
+void PartTest::testFloatingAnnotation_data()
+{
+    QTest::addColumn<bool>("arrow");
+    QTest::addColumn<QString>("gesture");
+    QTest::newRow("arrow") << true << QStringLiteral("drag");
+    QTest::newRow("two-click arrow") << true << QStringLiteral("clicks");
+    QTest::newRow("cancel arrow") << true << QStringLiteral("cancel");
+    QTest::newRow("highlight") << false << QStringLiteral("drag");
+    QTest::newRow("fast highlight") << false << QStringLiteral("fast");
+}
+
+void PartTest::testFloatingAnnotation()
+{
+    QFETCH(bool, arrow);
+    QFETCH(QString, gesture);
+    Okular::Part part(nullptr, QVariantList());
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file2.pdf")));
+    Settings::setIdentityAuthor(QStringLiteral("Test"));
+    part.widget()->show();
+    QVERIFY(QTest::qWaitForWindowExposed(part.widget()));
+    part.m_document->setViewportPage(0);
+    const auto *page = part.m_document->page(0);
+    QTRY_VERIFY(page->hasPixmap(part.m_pageView));
+    auto *viewport = part.m_pageView->viewport();
+    auto *pen = viewport->findChild<QAbstractButton *>(QStringLiteral("inkPen"));
+    QVERIFY(pen);
+    QTest::mouseClick(pen, Qt::LeftButton);
+    auto *button = viewport->findChild<QAbstractButton *>(arrow ? QStringLiteral("inkShapes") : QStringLiteral("inkHighlight"));
+    QVERIFY(button && button->isVisible());
+    QTest::mouseClick(button, Qt::LeftButton);
+    auto *action = part.actionCollection()->action(arrow ? QStringLiteral("annotation_arrow") : QStringLiteral("annotation_highlighter"));
+    QVERIFY(action && action->isChecked());
+    const int width = part.m_pageView->horizontalScrollBar()->maximum() + viewport->width();
+    const int height = part.m_pageView->verticalScrollBar()->maximum() + viewport->height();
+    const QPoint start(width * 0.12, height * 0.052);
+    const QPoint end(width * 0.7, start.y());
+    if (gesture == QLatin1String("drag")) {
+        simulateMouseSelection(start.x(), start.y(), end.x(), end.y(), viewport);
+    } else if (arrow) {
+        QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        if (gesture == QLatin1String("clicks")) {
+            QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, end);
+        }
+    } else {
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
+    }
+    auto *hand = viewport->findChild<QAbstractButton *>(QStringLiteral("inkHand"));
+    QVERIFY(hand);
+    QTest::mouseClick(hand, Qt::LeftButton);
+    QVERIFY(!action->isChecked());
+    if (gesture == QLatin1String("cancel")) {
+        QVERIFY(page->annotations().isEmpty());
+        return;
+    }
+    QCOMPARE(page->annotations().size(), 1);
+    QCOMPARE(page->annotations().first()->subType(), arrow ? Annotation::ALine : Annotation::AHighlight);
+    part.m_document->undo();
+    QVERIFY(page->annotations().isEmpty());
 }
 
 void PartTest::testTypewriterAnnotTool()
