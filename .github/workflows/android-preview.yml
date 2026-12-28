@@ -1,0 +1,24 @@
+name: Android ARM64 preview
+on:
+  push:
+    branches: [android/preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify preview
+        run: |
+          sudo install -d -o 1000 -m 755 "$RUNNER_TEMP/android"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/android:/build" -w /src \
+            invent-registry.kde.org/sysadmin/ci-images/android-qt611:latest \
+            bash packaging/android/build.sh /build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K-Okular-android-arm64
+          path: ${{ runner.temp }}/android/preview/*.apk
+          if-no-files-found: error
