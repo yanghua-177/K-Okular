@@ -22,7 +22,7 @@ jobs:
       - name: Compile K-Okular
         shell: pwsh
         run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Compile
-      - name: Package and open a PDF from the extracted archive
+      - name: Package PDF runtime, verify ink round trip and launch GUI
         shell: pwsh
         run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Package
       - uses: actions/upload-artifact@v4

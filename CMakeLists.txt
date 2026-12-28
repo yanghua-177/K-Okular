@@ -475,6 +475,13 @@ endif()
 
 set_target_properties(okularcore PROPERTIES VERSION 5.0.0 SOVERSION 5 OUTPUT_NAME Okular6Core EXPORT_NAME Core)
 
+if(WIN32 AND DEFINED ENV{K_OKULAR_PACKAGE_TEST})
+    add_executable(pdf-smoke packaging/windows/pdf-smoke.cpp)
+    target_include_directories(pdf-smoke PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(pdf-smoke PRIVATE okularcore Qt6::Xml)
+    install(TARGETS pdf-smoke RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
+endif()
+
 install(TARGETS okularcore EXPORT Okular6Targets ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
 
 install(FILES conf/okular.kcfg DESTINATION ${KDE_INSTALL_KCFGDIR})

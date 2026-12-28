@@ -32,6 +32,7 @@ if ($Stage -in 'All', 'Dependencies') {
     Invoke-CraftMaster -c 7zip
 }
 if ($Stage -in 'All', 'Compile') {
+    $env:K_OKULAR_PACKAGE_TEST = '1'
     Invoke-CraftMaster -c --no-cache --options $sourceOption okular
 }
 if ($Stage -notin 'All', 'Package') {
@@ -46,9 +47,24 @@ if ($archives.Count -ne 1) {
 }
 
 $expanded = Join-Path $packageDir 'smoke'
-Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $expanded
+$slim = Join-Path $packageDir 'pdf.zip'
+python -m pip install pefile==2024.8.26
+python (Join-Path $PSScriptRoot 'slim.py') $archives[0].FullName $slim
+Expand-Archive -LiteralPath $slim -DestinationPath $expanded
 $exe = Join-Path $expanded 'bin/okular.exe'
 $pdf = Join-Path $source 'autotests/data/simple-multipage.pdf'
+# Only expose the packaged runtime to the probe and the desktop app.
+$probe = Join-Path $expanded 'bin/pdf-smoke.exe'
+Copy-Item (Join-Path $craftRoot 'windows-x64/bin/pdf-smoke.exe') $probe
+$check = Start-Process -FilePath $probe -ArgumentList ('"{0}"' -f $pdf) -PassThru
+if (!$check.WaitForExit(60000)) {
+    Stop-Process -InputObject $check
+    throw 'PDF ink smoke test timed out.'
+}
+if ($check.ExitCode -ne 0) {
+    throw "PDF ink smoke test failed at step $($check.ExitCode)."
+}
+Remove-Item -LiteralPath $probe
 $process = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $pdf) -PassThru
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
@@ -66,8 +82,8 @@ try {
 }
 
 $revision = git -C $source rev-parse --short HEAD
-$name = "K-Okular-windows-x64-preview-$revision.zip"
+$name = "K-Okular-windows-x64-pdf-$revision.zip"
 $destination = Join-Path $OutputDirectory $name
-Copy-Item -LiteralPath $archives[0].FullName -Destination $destination
+Copy-Item -LiteralPath $slim -Destination $destination
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant()
 "$hash  $name" | Set-Content -Encoding ascii "$destination.sha256"
