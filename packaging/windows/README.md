@@ -6,7 +6,7 @@
 ./packaging/windows/build-preview.ps1 -BuildRoot C:/kocraft -OutputDirectory preview
 ```
 
-GitHub Actions 在向 `windows/preview` 推送时运行。成功后打开对应运行的 Artifacts，下载 `K-Okular-windows-x64-preview`，解开外层归档，再完整解压其中带提交号的 ZIP，运行 `bin/okular.exe`。随附 SHA-256 校验文件。预览包未签名。
+GitHub Actions 在向 `windows/preview` 推送时运行。成功后打开对应运行的 Artifacts，下载 `K-Okular-windows-x64-preview`，解开外层归档，再完整解压其中带提交号的 ZIP，双击根目录的 `K-Okular.exe`。随附 SHA-256 校验文件。预览包未签名。
 
 ## 构建记录
 

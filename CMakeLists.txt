@@ -476,6 +476,10 @@ endif()
 set_target_properties(okularcore PROPERTIES VERSION 5.0.0 SOVERSION 5 OUTPUT_NAME Okular6Core EXPORT_NAME Core)
 
 if(WIN32 AND DEFINED ENV{K_OKULAR_PACKAGE_TEST})
+    add_executable(k-okular-launcher WIN32 packaging/windows/launcher.cpp icons/k-okular.rc)
+    set_target_properties(k-okular-launcher PROPERTIES OUTPUT_NAME "K-Okular" MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    install(TARGETS k-okular-launcher RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
+
     add_executable(pdf-smoke packaging/windows/pdf-smoke.cpp)
     target_include_directories(pdf-smoke PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
     target_link_libraries(pdf-smoke PRIVATE okularcore Qt6::Xml)

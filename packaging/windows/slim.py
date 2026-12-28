@@ -39,9 +39,10 @@ def dependencies(data):
                 yield "bin/" + entry.dll.decode("ascii").lower()
 
 
-def package(source, output):
+def package(source, output, launcher):
     with ZipFile(source) as archive, ZipFile(output, "w", ZIP_DEFLATED, compresslevel=9) as slim:
         files = {item.filename.lower(): item for item in archive.infolist() if not item.is_dir()}
+        slim.write(launcher, "K-Okular.exe")
         pending = {name for name in files if runtime_file(name) or Path(name).name.startswith(("license", "copying"))}
         included = set()
         while pending:

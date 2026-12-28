@@ -46,10 +46,11 @@ if ($archives.Count -ne 1) {
     throw "Expected one portable ZIP, found $($archives.Count)."
 }
 
-$expanded = Join-Path $packageDir 'smoke'
+$expanded = Join-Path $packageDir 'K-Okular Test'
 $slim = Join-Path $packageDir 'pdf.zip'
 python -m pip install pefile==2024.8.26
-python (Join-Path $PSScriptRoot 'slim.py') $archives[0].FullName $slim
+$launcher = Join-Path $craftRoot 'windows-x64/bin/K-Okular.exe'
+python (Join-Path $PSScriptRoot 'slim.py') $archives[0].FullName $slim $launcher
 Expand-Archive -LiteralPath $slim -DestinationPath $expanded
 $exe = Join-Path $expanded 'bin/okular.exe'
 $pdf = Join-Path $source 'autotests/data/simple-multipage.pdf'
@@ -65,7 +66,15 @@ if ($check.ExitCode -ne 0) {
     throw "PDF ink smoke test failed at step $($check.ExitCode)."
 }
 Remove-Item -LiteralPath $probe
-$process = Start-Process -FilePath $exe -ArgumentList ('"{0}"' -f $pdf) -PassThru
+$entry = Join-Path $expanded 'K-Okular.exe'
+$launch = Start-Process -FilePath $entry -ArgumentList ('"{0}"' -f $pdf) -PassThru
+if (!$launch.WaitForExit(10000) -or $launch.ExitCode -ne 0) {
+    throw 'Root launcher failed.'
+}
+$process = Get-Process -Name okular -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
+if (!$process) {
+    throw 'Root launcher did not start the packaged application.'
+}
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     do {
