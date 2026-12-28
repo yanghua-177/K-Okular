@@ -2,9 +2,15 @@
 
 **打开 PDF，拿起笔，直接写。**
 
-K-Okular 源于一个无纸化学习的愿望。读讲义时能随手圈重点，做题时能直接在 PDF 上写过程，写错了用橡皮擦，复习时还能打开同一份带批注的文件。
+## 为什么做 K-Okular
 
-项目基于 KDE Okular，目标是在 **Windows、Linux 和 Android** 上提供顺手的阅读和手写批注体验。当前[发布页](https://github.com/yanghua-177/K-Okular/releases)提供 Linux x86_64 的 Fedora 45 预览包，Windows 和 Android 构建仍待适配与验证。
+> 自己淋过的雨嘛。
+
+我以前在 Windows 上找一款能顺手写 PDF 的软件，最后选了 Drawboard。它能满足我的手写需求，但对我来说有些重，价格也偏高。我想做一个免费、开源、轻量的选择，让遇到同样问题的人也能多一个选项。
+
+K-Okular 基于 KDE Okular，把手写放在 PDF 阅读和批注体验的中心。读讲义时圈重点，做题时直接写过程，批作业或读论文时也能把批注留在 PDF 里。它面向学生、教师、科研人员，以及习惯用二合一电脑或平板读写的人。
+
+**Windows、Linux 和 Android 都在项目路线里。** 当前可下载的是在 Fedora 45 x86_64 上验证过的 [Linux 预览版](https://github.com/yanghua-177/K-Okular/releases)。Windows 和 Android 仍待适配与验证。项目计划长期维护，逐步完善版本发布、问题反馈和跨平台测试。
 
 ## 现在可以做什么
 
