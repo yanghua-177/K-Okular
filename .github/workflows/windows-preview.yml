@@ -16,9 +16,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build, package and open a PDF from the extracted archive
+      - name: Install Craft dependencies
         shell: pwsh
-        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Dependencies
+      - name: Compile K-Okular
+        shell: pwsh
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Compile
+      - name: Package and open a PDF from the extracted archive
+        shell: pwsh
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Package
       - uses: actions/upload-artifact@v4
         with:
           name: K-Okular-windows-x64-preview

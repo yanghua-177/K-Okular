@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory)] [string] $BuildRoot,
-    [Parameter(Mandatory)] [string] $OutputDirectory
+    [Parameter(Mandatory)] [string] $OutputDirectory,
+    [ValidateSet('All', 'Dependencies', 'Compile', 'Package')]
+    [string] $Stage = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,11 +25,18 @@ function Invoke-CraftMaster {
     python (Join-Path $master 'CraftMaster.py') --config (Join-Path $PSScriptRoot 'CraftMaster.ini') --targets windows-x64 --variables "Root=$craftRoot" @args
 }
 
-Invoke-CraftMaster --setup
-Invoke-CraftMaster -c -i --options virtual.ignored=True --update craft
-Invoke-CraftMaster -c --install-deps okular
-Invoke-CraftMaster -c --no-cache --options $sourceOption okular
-Invoke-CraftMaster -c 7zip
+if ($Stage -in 'All', 'Dependencies') {
+    Invoke-CraftMaster --setup
+    Invoke-CraftMaster -c -i --options virtual.ignored=True --update craft
+    Invoke-CraftMaster -c --install-deps okular
+    Invoke-CraftMaster -c 7zip
+}
+if ($Stage -in 'All', 'Compile') {
+    Invoke-CraftMaster -c --no-cache --options $sourceOption okular
+}
+if ($Stage -notin 'All', 'Package') {
+    return
+}
 $packageDir = Join-Path $BuildRoot ([guid]::NewGuid().ToString())
 Invoke-CraftMaster -c --package --options $sourceOption --options "[Packager]Destination=$packageDir" okular
 
