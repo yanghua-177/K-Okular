@@ -3,14 +3,18 @@
 #include "core/page.h"
 #include "part/inkcut.h"
 #include <QPointerEvent>
+#include <QQuickWindow>
 
 static constexpr double radius = 12;
 
 InkLayer::InkLayer()
 {
     connect(this, &InkLayer::toolChanged, this, &InkLayer::cancel);
+    connect(this, &InkLayer::fingerInkChanged, this, &InkLayer::cancel);
+    connect(this, &QQuickItem::widthChanged, this, &InkLayer::cancel);
+    connect(this, &QQuickItem::heightChanged, this, &InkLayer::cancel);
     connect(this, &QQuickItem::visibleChanged, this, &InkLayer::cancel);
-    setAcceptedMouseButtons(Qt::LeftButton);
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
     setAcceptTouchEvents(true);
     setKeepMouseGrab(true);
     setKeepTouchGrab(true);
@@ -18,7 +22,12 @@ InkLayer::InkLayer()
 
 void InkLayer::cancel()
 {
+    if (!writing()) {
+        return;
+    }
+    m_device = nullptr;
     m_page = -1;
+    Q_EMIT writingChanged();
     m_engine.reset();
     m_trace.clear();
     update();
@@ -26,19 +35,79 @@ void InkLayer::cancel()
 
 void InkLayer::mouseUngrabEvent()
 {
-    cancel();
+    if (!m_touchStroke) {
+        cancel();
+    }
 }
 
 void InkLayer::touchUngrabEvent()
 {
-    cancel();
+    if (m_touchStroke) {
+        cancel();
+    }
+}
+
+void InkLayer::itemChange(ItemChange change, const ItemChangeData &data)
+{
+    if (change == ItemSceneChange) {
+        if (window()) {
+            window()->removeEventFilter(this);
+        }
+        if (data.window) {
+            data.window->installEventFilter(this);
+        }
+    }
+    QQuickPaintedItem::itemChange(change, data);
+}
+
+// Quick may synthesize a plain mouse press for an unhandled tablet event.
+// Capture the original pressure and buttons before that conversion.
+bool InkLayer::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != window()) {
+        return false;
+    }
+    if (event->type() == QEvent::WindowDeactivate) {
+        cancel();
+    }
+    if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) {
+        return false;
+    }
+    auto *tablet = static_cast<QTabletEvent *>(event);
+    const auto pos = mapFromScene(tablet->position());
+    if (event->type() == QEvent::TabletPress) {
+        if (!isVisible() || !isEnabled() || !contains(pos)) {
+            return false;
+        }
+        // Respect clipping and items above the page, including drawers and popups.
+        for (auto *item = parentItem(); item; item = item->parentItem()) {
+            const auto local = item->mapFromScene(tablet->position());
+            if (item->clip() && !item->contains(local)) {
+                return false;
+            }
+            const auto *hit = item->childAt(local.x(), local.y());
+            if (hit && hit == m_overlay) {
+                const auto overlayPos = hit->mapFromScene(tablet->position());
+                if (hit->childAt(overlayPos.x(), overlayPos.y())) {
+                    return false;
+                }
+                continue;
+            }
+            if (hit && hit != this && !hit->isAncestorOf(this) && hit->acceptedMouseButtons() != Qt::NoButton) {
+                return false;
+            }
+        }
+    } else if (m_device != tablet->pointingDevice()) {
+        return false;
+    }
+    return handleInput(tablet, pos);
 }
 
 bool InkLayer::event(QEvent *event)
 {
     switch (event->type()) {
     case QEvent::TouchCancel:
-        cancel();
+        touchUngrabEvent();
         return true;
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate:
@@ -56,19 +125,49 @@ bool InkLayer::event(QEvent *event)
     }
 
     auto *input = static_cast<QPointerEvent *>(event);
+    return handleInput(input, input->pointCount() ? input->point(0).position() : QPointF());
+}
+
+bool InkLayer::handleInput(QPointerEvent *input, const QPointF &pos)
+{
+    const auto *device = input->pointingDevice();
+    const auto pointer = device->pointerType();
+    const bool stylus = pointer == QPointingDevice::PointerType::Pen || pointer == QPointingDevice::PointerType::Eraser;
+    const bool touch = dynamic_cast<QTouchEvent *>(input) != nullptr;
+    const auto *mouse = dynamic_cast<QMouseEvent *>(input);
+    // Qt Quick can also deliver a touch as a synthesized mouse press.
+    const bool finger = touch || pointer == QPointingDevice::PointerType::Finger || (mouse && mouse->source() != Qt::MouseEventNotSynthesized && !stylus);
+    if (stylus && m_touchStroke && input->type() == QEvent::TabletPress) {
+        cancel();
+    }
+    if (writing() && device != m_device) {
+        // A palm must neither finish the pen stroke nor move the page underneath it.
+        input->accept();
+        return true;
+    }
+    if (!stylus && (m_tool == Pan || (finger && !m_fingerInk))) {
+        input->ignore();
+        return false;
+    }
     input->accept();
     if (input->pointCount() != 1 || !m_document || !m_document->canAnnotate() || width() <= 0 || height() <= 0) {
         cancel();
         return true;
     }
     const auto &point = input->point(0);
-    const auto pos = point.position();
     const bool begin = point.state() == QEventPoint::Pressed;
     const bool end = point.state() == QEventPoint::Released;
     if (begin) {
         cancel();
         m_page = m_document->currentPage();
-        m_activeTool = m_tool;
+        m_device = device;
+        m_touchStroke = touch;
+        m_activeTool = m_tool == Pan ? Pen : m_tool;
+        const auto *single = dynamic_cast<QSinglePointEvent *>(input);
+        if (pointer == QPointingDevice::PointerType::Eraser || (single && (single->buttons() & (Qt::RightButton | Qt::MiddleButton)))) {
+            m_activeTool = Stroke;
+        }
+        Q_EMIT writingChanged();
         if (m_activeTool == Pen) {
             QDomDocument xml;
             auto engine = xml.createElement(QStringLiteral("engine"));
@@ -88,7 +187,7 @@ bool InkLayer::event(QEvent *event)
     const auto *page = doc->page(m_page);
     if (m_engine) {
         AnnotatorEngine::Modifiers modifiers;
-        modifiers.fixedInk = input->pointingDevice()->pointerType() != QPointingDevice::PointerType::Pen;
+        modifiers.fixedInk = !stylus;
         modifiers.pressure = modifiers.fixedInk ? 1 : qBound(0., point.pressure(), 1.);
         auto type = begin ? AnnotatorEngine::Press : end ? AnnotatorEngine::Release : AnnotatorEngine::Move;
         const auto dirty = m_engine->event(type, AnnotatorEngine::Left, modifiers,
