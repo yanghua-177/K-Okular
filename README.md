@@ -1,6 +1,12 @@
 # K-Okular
 
-K-Okular 是基于 KDE Okular 的分支，面向 Linux 上的手写笔和触屏 PDF 批注。
+**打开 PDF，拿起笔，直接写。**
+
+K-Okular 源于一个无纸化学习的愿望。读讲义时能随手圈重点，做题时能直接在 PDF 上写过程，写错了用橡皮擦，复习时还能打开同一份带批注的文件。
+
+项目基于 KDE Okular，目标是在 **Windows、Linux 和 Android** 上提供顺手的阅读和手写批注体验。当前[发布页](https://github.com/yanghua-177/K-Okular/releases)提供 Linux x86_64 的 Fedora 45 预览包，Windows 和 Android 构建仍待适配与验证。
+
+## 现在可以做什么
 
 - 压感手写、常用笔预设，以及独立的鼠标、触屏和手写笔模式。
 - 可横竖切换、拖动和自定义的浮动工具栏。
