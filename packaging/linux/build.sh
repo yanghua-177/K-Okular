@@ -5,7 +5,7 @@ out="$PWD/packages"
 stage="$PWD/payload"
 root="$stage/opt/k-okular"
 mkdir -p "$out" "$root/lib/qt6/plugins/okular_generators"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_SKIP_INSTALL_RPATH=ON \
     -DOKULAR_UI=desktop -DCMAKE_INSTALL_PREFIX=/opt/k-okular \
     -DKDE_INSTALL_LIBDIR=lib -DKDE_INSTALL_QTPLUGINDIR=lib/qt6/plugins \
     -DFORCE_NOT_REQUIRED_DEPENDENCIES='KF6Wallet;KF6DocTools;KF6Purpose;Qt6TextToSpeech;Qt6::MultimediaWidgets;TIFF;LibSpectre;KExiv2Qt6;DjVuLibre;EPub;QMobiPocket6;Discount'
