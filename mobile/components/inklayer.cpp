@@ -8,6 +8,7 @@ static constexpr double radius = 12;
 
 InkLayer::InkLayer()
 {
+    connect(this, &InkLayer::toolChanged, this, &InkLayer::cancel);
     connect(this, &QQuickItem::visibleChanged, this, &InkLayer::cancel);
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptTouchEvents(true);

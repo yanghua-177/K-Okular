@@ -4,14 +4,15 @@
 #include "documentitem.h"
 #include "part/annotationtools.h"
 #include <QQuickPaintedItem>
+#include <memory>
 
 class InkLayer : public QQuickPaintedItem
 {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(DocumentItem *document MEMBER m_document REQUIRED)
-    Q_PROPERTY(int tool MEMBER m_tool)
-    Q_PROPERTY(QColor inkColor MEMBER m_color)
+    Q_PROPERTY(int tool MEMBER m_tool NOTIFY toolChanged)
+    Q_PROPERTY(QColor inkColor MEMBER m_color NOTIFY inkColorChanged)
     Q_PROPERTY(qreal thickness MEMBER m_width)
 
 public:
@@ -19,6 +20,10 @@ public:
     Q_ENUM(Tool)
     InkLayer();
     void paint(QPainter *painter) override;
+
+Q_SIGNALS:
+    void toolChanged();
+    void inkColorChanged();
 
 protected:
     bool event(QEvent *event) override;

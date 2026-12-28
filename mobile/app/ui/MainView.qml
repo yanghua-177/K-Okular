@@ -6,7 +6,6 @@
 
 import QtQuick
 import QtQuick.Dialogs as Dialogs
-import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
