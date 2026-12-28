@@ -21,8 +21,29 @@ Kirigami.ApplicationWindow {
     wideScreen: width > columnWidth * 5
     visible: true
 
+    property bool closingRequested: false
+    onClosing: close => {
+        if (documentItem.modified) {
+            close.accepted = false
+            closingRequested = true
+            discard.open()
+        }
+    }
+    QQC2.Dialog {
+        id: discard
+        title: qsTr("放弃未保存的批注？")
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: QQC2.Dialog.Discard | QQC2.Dialog.Cancel
+        onRejected: fileBrowserRoot.closingRequested = false
+        onDiscarded: {
+            if (fileBrowserRoot.closingRequested) Qt.quit()
+            else fileDialog.open()
+        }
+    }
+
     globalDrawer: Kirigami.GlobalDrawer {
-        title: i18n("Okular")
+        title: "K-Okular"
         titleIcon: "okular"
         drawerOpen: false
         isMenu: true
@@ -42,7 +63,9 @@ Kirigami.ApplicationWindow {
                 text: i18n("Open…")
                 icon.name: "document-open"
                 onTriggered: {
-                    fileDialog.open()
+                    fileBrowserRoot.closingRequested = false
+                    if (documentItem.modified) discard.open()
+                    else fileDialog.open()
                 }
             },
             Kirigami.Action {
@@ -63,7 +86,7 @@ Kirigami.ApplicationWindow {
         handleVisible: enabled && pageStack.layers.depth < 2
     }
 
-    title: documentItem.windowTitleForDocument ? documentItem.windowTitleForDocument : i18n("Okular")
+    title: documentItem.windowTitleForDocument ? documentItem.windowTitleForDocument : "K-Okular"
     Okular.DocumentItem {
         id: documentItem
         onUrlChanged: { currentPage = 0 }

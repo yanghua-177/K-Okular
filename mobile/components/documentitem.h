@@ -97,7 +97,19 @@ class DocumentItem : public QObject
      */
     Q_PROPERTY(QStringList bookmarks READ bookmarks NOTIFY bookmarksChanged)
 
+    Q_PROPERTY(bool canAnnotate READ canAnnotate NOTIFY openedChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
+    Q_PROPERTY(bool modified READ modified NOTIFY historyChanged)
+
 public:
+    bool canAnnotate() const;
+    bool canUndo() const { return m_document->canUndo(); }
+    bool canRedo() const { return m_document->canRedo(); }
+    bool modified() const { return !m_document->isHistoryClean(); }
+    Q_INVOKABLE void undo() { m_document->undo(); }
+    Q_INVOKABLE void redo() { m_document->redo(); }
+    Q_INVOKABLE bool saveCopy(const QUrl &destination);
     explicit DocumentItem(QObject *parent = nullptr);
     ~DocumentItem() override;
 
@@ -156,6 +168,7 @@ public:
     Observer *thumbnailObserver();
 
 Q_SIGNALS:
+    void historyChanged();
     void urlChanged();
     void pageCountChanged();
     void openedChanged();
@@ -196,6 +209,7 @@ private Q_SLOTS:
     void searchFinished(int id, Okular::Document::SearchStatus endStatus);
 
 private:
+    QUrl m_source;
     void openUrl(const QUrl &url, const QString &password);
 
     Okular::Document *m_document;

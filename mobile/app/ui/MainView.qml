@@ -5,6 +5,8 @@
 */
 
 import QtQuick
+import QtQuick.Dialogs as Dialogs
+import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
@@ -36,6 +38,100 @@ Kirigami.Page {
 
         onClicked: fileBrowserRoot.controlsVisible = !fileBrowserRoot.controlsVisible
         onUrlOpened: welcomeView.saveRecentDocument(document.url)
+    }
+
+    Okular.InkLayer {
+        id: ink
+        parent: pageArea.page
+        anchors.fill: parent
+        document: root.document
+        visible: root.document.canAnnotate && tool !== Okular.InkLayer.Pan
+        inkColor: "#245fc4"
+        thickness: 2
+        tool: Okular.InkLayer.Pan
+    }
+
+    Dialogs.FileDialog {
+        id: saveDialog
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ["PDF (*.pdf)"]
+        defaultSuffix: "pdf"
+        onAccepted: root.document.saveCopy(selectedFile)
+    }
+
+    footer: QQC2.ToolBar {
+        visible: root.document.canAnnotate
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                visible: ink.tool === Okular.InkLayer.Pen
+                Repeater {
+                    model: ["#222831", "#245fc4", "#cc3434", "#17815a", "#8c4aca"]
+                    QQC2.ToolButton {
+                        required property string modelData
+                        checked: ink.inkColor.toString() === modelData
+                        implicitWidth: 38
+                        implicitHeight: 42
+                        contentItem: Item {
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 20
+                                height: 20
+                                radius: 10
+                                color: modelData
+                                border.color: "#888888"
+                            }
+                        }
+                        onClicked: ink.inkColor = modelData
+                    }
+                }
+                QQC2.ComboBox {
+                    model: [1, 2, 3, 5, 8]
+                    currentIndex: 1
+                    displayText: currentText + " pt"
+                    onActivated: ink.thickness = currentValue
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                visible: ink.tool >= Okular.InkLayer.Stroke
+                Repeater {
+                    model: [qsTr("整笔"), qsTr("局部"), qsTr("区域")]
+                    QQC2.ToolButton {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        checked: ink.tool === Okular.InkLayer.Stroke + index
+                        onClicked: ink.tool = Okular.InkLayer.Stroke + index
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                Repeater {
+                    model: [qsTr("阅读"), qsTr("手写"), qsTr("橡皮"), qsTr("撤销"), qsTr("重做"), qsTr("另存为")]
+                    QQC2.ToolButton {
+                        required property int index
+                        required property string modelData
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.minimumHeight: 46
+                        text: modelData
+                        checked: index === Math.min(ink.tool, Okular.InkLayer.Stroke)
+                        enabled: index === 3 ? root.document.canUndo : index === 4 ? root.document.canRedo : true
+                        onClicked: {
+                            if (index < 3) ink.tool = index
+                            else if (index === 3) root.document.undo()
+                            else if (index === 4) root.document.redo()
+                            else saveDialog.open()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Connections {

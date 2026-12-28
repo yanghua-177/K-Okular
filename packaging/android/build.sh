@@ -17,7 +17,9 @@ craftmaster -c --no-cache --options "okular.srcDir=$source_dir" okular
 craftmaster -c --package --options "okular.srcDir=$source_dir" okular
 tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_REVISION"
 mkdir -p preview
-keytool -genkeypair -keystore preview.jks -storepass android -keypass android -alias preview -keyalg RSA -dname "CN=K-Okular Preview" -validity 3650
+if [[ ! -f preview.jks ]]; then
+    keytool -genkeypair -keystore preview.jks -storepass android -keypass android -alias preview -keyalg RSA -dname "CN=K-Okular Preview" -validity 3650
+fi
 apk="preview/K-Okular-android-arm64.apk"
 "$tools/apksigner" sign --ks preview.jks --ks-pass pass:android --out "$apk" apk/*.apk
 "$tools/apksigner" verify "$apk"
