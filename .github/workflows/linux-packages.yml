@@ -1,0 +1,42 @@
+name: Linux desktop packages
+on:
+  push:
+    branches: [linux/packages]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:26.04
+            format: deb
+          - image: fedora:45
+            format: rpm
+    container: ${{ matrix.image }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Ubuntu dependencies
+        if: matrix.format == 'deb'
+        run: |
+          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update
+          apt-get build-dep -y --no-install-recommends okular
+          apt-get install -y git ninja-build desktop-file-utils xvfb xauth xdotool dbus-x11 libglib2.0-bin qt6-base-private-dev
+      - name: Fedora dependencies
+        if: matrix.format == 'rpm'
+        run: |
+          dnf install -y dnf5-plugins rpm-build git ninja-build desktop-file-utils xorg-x11-server-Xvfb xorg-x11-xauth xdotool dbus-daemon glib2 qt6-qtbase-private-devel
+          dnf builddep -y okular
+      - uses: actions/checkout@v4
+      - name: Build, install and open PDF via desktop entry
+        run: bash packaging/linux/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k-okular-${{ matrix.format }}
+          path: packages/
+          if-no-files-found: error

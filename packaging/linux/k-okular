@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=/opt/k-okular
+profile=${K_OKULAR_PROFILE:-${XDG_DATA_HOME:-$HOME/.local/share}/k-okular}
+export XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache"
+export XDG_DATA_HOME="$profile/data" XDG_STATE_HOME="$profile/state"
+export XDG_DATA_DIRS="$root/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export QT_PLUGIN_PATH="$root/lib/qt6/plugins"
+export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$root/bin/okular" "$@"
