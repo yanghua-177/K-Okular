@@ -487,9 +487,13 @@ public:
 
     QRect event(EventType type, Button button, Modifiers modifiers, double nX, double nY, double xScale, double yScale, const Okular::Page * /*page*/) override
     {
-        // only proceed if pressing left button
-        //            if ( button != Left )
-        //                return rect;
+        // Keep the first endpoint for both drag and click-click placement.
+        if (numofpoints == 2 && type == Press && points.isEmpty()) {
+            points.append(Okular::NormalizedPoint(nX, nY));
+            movingpoint = points.first();
+            rect = QRect(int(nX * xScale), int(nY * yScale), 1, 1);
+            return rect;
+        }
 
         // Constrain to 15° steps, except first point of course.
         if (modifiers.constrainRatioAndAngle && !points.isEmpty()) {
@@ -513,8 +517,12 @@ public:
             movingrect = rect | QRect((int)(movingpoint.x * xScale), (int)(movingpoint.y * yScale), 1, 1);
             return oldmovingrect | movingrect;
         } else if (type == Release) {
-            const Okular::NormalizedPoint tmppoint(nX, nY);
-            if (fabs(tmppoint.x - newPoint.x) + fabs(tmppoint.y - newPoint.y) > 1e-2) {
+            if (numofpoints == 2) {
+                if (points.isEmpty() || points.first().distanceSqr(nX, nY, xScale, yScale) < 4.0) {
+                    return rect;
+                }
+                newPoint = Okular::NormalizedPoint(nX, nY);
+            } else if (fabs(nX - newPoint.x) + fabs(nY - newPoint.y) > 1e-2) {
                 return rect;
             }
 
@@ -661,11 +669,14 @@ public:
             const QRect oldrect = rect;
             rect = QRect();
             return oldrect;
-        } else if (type == Move) {
-            if (item()) {
+        } else if (type == Move || type == Release) {
+            // A short drag may reach release before Qt delivers a move.
+            m_creationCompleted = type == Release;
+            selection.reset();
+            rect = QRect();
+            if (item() && (lastPoint.x != nX || lastPoint.y != nY)) {
                 const QPoint selectionStart((int)(lastPoint.x * item()->uncroppedWidth()), (int)(lastPoint.y * item()->uncroppedHeight()));
                 const QPoint selectionEnd((int)(nX * item()->uncroppedWidth()), (int)(nY * item()->uncroppedHeight()));
-                selection.reset();
                 std::unique_ptr<Okular::RegularAreaRect> newselection = m_pageView->textSelectionForItem(item(), selectionStart, selectionEnd);
                 if (newselection && !newselection->isEmpty()) {
                     const QList<QRect> geom = newselection->geometry((int)xScale, (int)yScale);
@@ -681,8 +692,6 @@ public:
                     selection = std::move(newselection);
                 }
             }
-        } else if (type == Release) {
-            m_creationCompleted = true;
         }
         return rect;
     }
@@ -1011,6 +1020,11 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
         return QRect();
     }
 
+    // Multi-point tools retain the page between clicks, but allow tool changes.
+    if (eventType == AnnotatorEngine::Press || eventType == AnnotatorEngine::Release) {
+        m_pointerDown = eventType == AnnotatorEngine::Press;
+    }
+
     // find out normalized mouse coords inside current item
     const QRect &itemRect = m_lockedItem->uncroppedGeometry();
     const QPointF eventPos = m_pageView->contentAreaPoint(pos);
@@ -1223,6 +1237,7 @@ void PageViewAnnotator::selectTool(AnnotationTools *toolsDefinition, int toolId,
         m_engine = nullptr;
     }
     m_lockedItem = nullptr;
+    m_pointerDown = false;
     if (m_lastDrawnRect.isValid()) {
         m_pageView->viewport()->update(m_lastDrawnRect.translated(-m_pageView->contentAreaPosition()));
         m_lastDrawnRect = QRect();
