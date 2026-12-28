@@ -1,85 +1,29 @@
-# Okular – Universal Document Viewer
+# K-Okular
 
-Okular can view and annotate documents of various formats, including PDF, Postscript, Comic Book, and various image formats.
-It supports native PDF annotations.
+K-Okular 是基于 KDE Okular 的分支，面向 Linux 上的手写笔和触屏 PDF 批注。
 
-### Downloads
+- 压感手写、常用笔预设，以及独立的鼠标、触屏和手写笔模式。
+- 可横竖切换、拖动和自定义的浮动工具栏。
+- 整笔、局部和区域擦除，支持删除形状批注及撤销重做。
+- 可折叠顶部栏、视图快捷菜单和按文档恢复阅读布局。
 
-For download and installation instructions, see https://okular.kde.org/download.php
+## 从源码构建
 
-### User manual
+需要支持 C++ 的工具链、CMake 3.22+、Qt 6.8+、KDE Frameworks 6.13+ 和 Extra CMake Modules。PDF 支持需要 Poppler 的 Qt 6 开发包。其余依赖见 CMake 配置输出和[上游构建说明](README.upstream.md#build-instructions)。
 
-https://docs.kde.org/?application=okular&branch=stable5
-
-### Bugs
-
-https://bugs.kde.org/buglist.cgi?product=okular
-
-Please report bugs on Bugzilla (https://bugs.kde.org/enter_bug.cgi?product=okular), and not on our GitLab instance (https://invent.kde.org).
-
-### Mailing list
-
-https://mail.kde.org/mailman/listinfo/okular-devel
-
-### Source code
-
-https://invent.kde.org/graphics/okular.git
-
-The Okular repository contains the source code for:
- * the `okular` desktop application (the “shell”),
- * the `okularpart` KParts plugin,
- * the `okularkirigami` mobile application,
- * several `okularGenerator_xyz` plugins, which provide backends for different document types.
-
-### Apidox
-
-https://api.kde.org/okular/html/index.html
-
-## Contributing
-
-Okular uses the merge request workflow.
-Merge requests are required to run pre-commit CI jobs; please don’t push to the master branch directly.
-See https://community.kde.org/Infrastructure/GitLab for an introduction.
-
-### Build instructions
-
-Okular can be built like many other applications developed by KDE.
-See https://community.kde.org/Get_Involved/development for an introduction.
-
-If your build environment is set up correctly, you can also build Okular using CMake:
+在本仓库根目录运行以下命令，安装到独立目录并从该目录启动。
 
 ```bash
-git clone https://invent.kde.org/graphics/okular.git
-cd okular
-mkdir build
-cd build
-cmake -DCMAKE_INSTALL_PREFIX=/path/to/your/install/dir ..
-make
-make install
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOKULAR_UI=desktop \
+  -DCMAKE_INSTALL_PREFIX="$PWD/local-install"
+cmake --build build --parallel
+cmake --install build
+source build/prefix.sh
+okular
 ```
 
-Okular also builds tests in the build tree. To run them, you have to run `make install` first.
+若要反馈批注或触屏问题，请在本仓库提交 Issue，并附上系统版本、输入设备及复现步骤。
 
-If you install Okular in a different path than your system install directory it is possible that you need to run
+## 上游与许可
 
-```bash
-source prefix.sh
-```
-
-so that the correct Okular instance and libraries are picked up.
-Afterwards one can run `okular` inside the shell instance.
-The source command is also required to run the tests manually.
-
-As stated above, Okular has various build targets.
-Two of them are executables.
-You can choose which executable to build by passing a flag to CMake:
-
-```bash
-cmake -DCMAKE_INSTALL_PREFIX=/path/to/your/install/dir -DOKULAR_UI=desktop ..
-```
-Available options are `desktop`, `mobile`, and `both`.
-
-### clang-format
-
-The Okular project uses clang-format to enforce source code formatting.
-See [README.clang_format](https://invent.kde.org/graphics/okular/-/blob/master/README.clang-format) for more information.
+本项目源自 [KDE Okular](https://invent.kde.org/graphics/okular)，基线为上游提交 `93201b8`。保留了上游版权声明、文件级 SPDX 标识及 [LICENSES](LICENSES/) 中的许可文本。应用源码以 GPL-2.0-or-later 等文件所标明的许可发布，具体以相应文件的声明为准。上游说明见 [README.upstream.md](README.upstream.md)。
