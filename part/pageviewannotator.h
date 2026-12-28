@@ -67,6 +67,7 @@ public:
     bool active() const;
     // @return Are we currently annotating (using the selected tool)?
     bool annotating() const;
+    bool drawing() const { return annotating() && m_pointerDown; }
 
     void setSignatureMode(bool enabled);
     bool signatureMode() const;
@@ -181,6 +182,7 @@ private:
     int m_lastToolId;
     QRect m_lastDrawnRect;
     PageViewItem *m_lockedItem;
+    bool m_pointerDown = false;
     // selected annotation name
     // QString m_selectedAnnotationName;
 };
