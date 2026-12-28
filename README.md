@@ -1,0 +1,2 @@
+# K-Okular
+这是一个基于Okular制作的支持无纸化学习的全平台开源pdf编辑器，旨在解决windows、linux、安卓触屏手写设备的无纸化学习使用
