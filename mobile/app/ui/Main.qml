@@ -44,7 +44,7 @@ Kirigami.ApplicationWindow {
 
     globalDrawer: Kirigami.GlobalDrawer {
         title: "K-Okular"
-        titleIcon: "okular"
+        titleIcon: "qrc:/branding/512-apps-okular.png"
         drawerOpen: false
         isMenu: true
 

@@ -5,6 +5,12 @@ include_directories(
   ${CMAKE_CURRENT_BINARY_DIR}/../../
 )
 add_executable(okularkirigami main.cpp)
+qt_add_resources(okularkirigami "branding"
+    PREFIX "/branding"
+    BASE "${CMAKE_SOURCE_DIR}/icons"
+    FILES "${CMAKE_SOURCE_DIR}/icons/512-apps-okular.png"
+)
+
 target_link_libraries(okularkirigami PRIVATE
     Qt6::Widgets
     Qt6::Qml
