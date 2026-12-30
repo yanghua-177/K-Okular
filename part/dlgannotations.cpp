@@ -58,6 +58,9 @@ DlgAnnotations::DlgAnnotations(QWidget *parent)
                               : i18n("Set sensitivity to 0% for constant width. Higher sensitivity increases width variation. Higher rounding softens turns."), this);
     hint->setWordWrap(true);
     layout->addRow(hint);
+    auto *hover = new QCheckBox(zh ? QStringLiteral("手写笔悬停时屏蔽页面触控") : i18n("Block page touches while the pen hovers"), this);
+    hover->setObjectName(QStringLiteral("kcfg_PenHoverProtection"));
+    layout->addRow(hover);
 
     // BEGIN Author row: Line edit to set the annotation’s default author value.
     QLineEdit *authorLineEdit = new QLineEdit(this);

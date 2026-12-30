@@ -447,6 +447,9 @@
   </entry>
  </group>
  <group name="Handwriting">
+  <entry key="PenHoverProtection" type="Bool">
+   <default>true</default>
+  </entry>
   <entry key="PenSensitivity" type="Int">
    <default>135</default>
    <min>0</min>

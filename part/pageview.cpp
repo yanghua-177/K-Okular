@@ -311,11 +311,27 @@ private:
 class PenHoverCursor final : public QObject
 {
 public:
+    PenHoverCursor()
+    {
+        qApp->installEventFilter(this);
+    }
+
+    bool blocksTouch() const
+    {
+        return (near || (left.isValid() && left.elapsed() < 180)) && Okular::Settings::penHoverProtection();
+    }
+
+    void reset()
+    {
+        near = false;
+        left.invalidate();
+        clear();
+    }
+
     void showOn(QWidget *target)
     {
         if (!view) {
             view = target;
-            qApp->installEventFilter(this);
         }
         if (target->cursor().shape() != Qt::CrossCursor || !target->testAttribute(Qt::WA_SetCursor)) {
             target->setCursor(Qt::CrossCursor);
@@ -325,17 +341,22 @@ public:
     void clear()
     {
         if (view) {
-            qApp->removeEventFilter(this);
             view->unsetCursor();
             view = nullptr;
         }
     }
 
 private:
+    bool near = false;
+    QElapsedTimer left;
     QPointer<QWidget> view;
     bool eventFilter(QObject *, QEvent *event) override
     {
-        if (event->type() == QEvent::TabletLeaveProximity) {
+        if (event->type() == QEvent::TabletEnterProximity) {
+            near = true;
+        } else if (event->type() == QEvent::TabletLeaveProximity) {
+            near = false;
+            left.start();
             clear();
         }
         return false;
@@ -490,6 +511,14 @@ public:
     QSet<Okular::Annotation *> eraseHits;
     QPainterPath erasePreview;
     QPolygonF eraseTrace;
+    QPainterPath eraseTrail;
+    QRect eraseDirty;
+    void invalidateErase(const QRectF &bounds, int margin)
+    {
+        const QRect dirty = bounds.adjusted(-margin, -margin, margin, margin).toAlignedRect().intersected(eraseGeometry);
+        eraseDirty |= dirty;
+        q->viewport()->update(dirty.translated(-q->contentAreaPosition()));
+    }
     void extendErase(const QPointF &pos);
     void cancelErase();
     void finishErase();
@@ -2190,7 +2219,7 @@ bool PageView::event(QEvent *event)
         d->cancelTouch();
         d->penPan = false;
         d->penDown = false;
-        d->penHover.clear();
+        d->penHover.reset();
         d->cancelErase();
     }
     if (event->type() == QEvent::WindowDeactivate && d->temporaryInk) {
@@ -2478,12 +2507,8 @@ void PageView::paintEvent(QPaintEvent *pe)
             screenPainter.drawRect(QRectF(d->eraseTrace.first(),d->eraseTrace.last()).normalized());
         } else {
             const double radius = d->inkToolbar->eraseRadius();
-            QPainterPath trail(d->eraseTrace.first());
-            for (const auto &pt : std::as_const(d->eraseTrace)) {
-                trail.lineTo(pt);
-            }
             screenPainter.setPen(QPen(QColor(63,161,232,95),radius*2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            screenPainter.drawPath(trail);
+            screenPainter.drawPath(d->eraseTrail);
             screenPainter.setPen(QPen(QColor(20,100,205),1));
             screenPainter.setBrush(QColor(235,249,255,150));
             screenPainter.drawEllipse(d->eraseTrace.last(),radius,radius);
@@ -2705,8 +2730,10 @@ void PageViewPrivate::cancelErase()
     eraseHits.clear();
     if (!erasePreview.isEmpty() || !eraseTrace.isEmpty()) {
         eraseTrace.clear();
-        erasePreview = QPainterPath();
-        q->viewport()->update();
+        eraseTrail.clear();
+        erasePreview.clear();
+        q->viewport()->update(eraseDirty.translated(-q->contentAreaPosition()));
+        eraseDirty = {};
     }
 }
 
@@ -2797,6 +2824,9 @@ void PageViewPrivate::extendErase(const QPointF &pos)
     const bool partial = inkToolbar && inkToolbar->eraseMode() == InkToolbar::EraseMode::Partial;
     if (area || partial) {
         if (area) {
+            // A shrinking box can deselect marks well outside the new box.
+            q->viewport()->update(eraseDirty.translated(-q->contentAreaPosition()));
+            eraseDirty = {};
             eraseHits.clear();
             erasePreview = QPainterPath();
             if (eraseTrace.size() == 2) {
@@ -2804,9 +2834,19 @@ void PageViewPrivate::extendErase(const QPointF &pos)
             }
         }
         if (eraseTrace.isEmpty() || eraseTrace.last() != pos) {
+            if (partial) {
+                if (eraseTrace.isEmpty()) {
+                    eraseTrail.moveTo(pos);
+                } else {
+                    eraseTrail.lineTo(pos);
+                }
+                invalidateErase(QRectF(segment.p1() + origin, pos).normalized(), radius + 3);
+            }
             eraseTrace.append(pos);
         }
-        q->viewport()->update();
+        if (area) {
+            invalidateErase(QRectF(eraseTrace.first(), pos).normalized(), 3);
+        }
     }
     const QRectF box = area ? QRectF(eraseTrace.first(),pos).normalized() : QRectF();
     if (area && (box.width() < 3 || box.height() < 3)) {
@@ -2848,7 +2888,7 @@ void PageViewPrivate::extendErase(const QPointF &pos)
             if (touches(border) || (filled && touches(outline))) {
                 erasePreview.addPath(outline);
                 eraseHits.insert(ann);
-                q->viewport()->update();
+                invalidateErase(outline.controlPointRect(), 6);
             }
             continue;
         }
@@ -2886,6 +2926,7 @@ void PageViewPrivate::extendErase(const QPointF &pos)
                     break;
                 }
                 erasePreview.addPath(runs);
+                invalidateErase(runs.controlPointRect(), 6);
             } else {
                 const auto paths = static_cast<const Okular::InkAnnotation *>(ann)->transformedInkPaths();
                 for (const auto &path : paths) {
@@ -2894,10 +2935,10 @@ void PageViewPrivate::extendErase(const QPointF &pos)
                         line << origin + QPointF(pt.x * width, pt.y * height);
                     }
                     erasePreview.addPolygon(line);
+                    invalidateErase(line.boundingRect(), 6);
                 }
             }
             eraseHits.insert(ann);
-            q->viewport()->update();
             break;
         }
     }
@@ -4376,7 +4417,7 @@ bool PageView::viewportEvent(QEvent *e)
         const bool begin = e->type() == QEvent::TouchBegin;
         const bool end = e->type() == QEvent::TouchEnd;
         // Ignore residual palm contacts for a short time after lifting the stylus.
-        const bool blocked = d->penDown || (mode != Mode::Mark && (d->erasePage >= 0 || d->fixedInk)) || (d->lastPenContact.isValid() && d->lastPenContact.elapsed() < 180);
+        const bool blocked = d->penHover.blocksTouch() || d->penDown || (mode != Mode::Mark && (d->erasePage >= 0 || d->fixedInk)) || (d->lastPenContact.isValid() && d->lastPenContact.elapsed() < 180);
         if (begin && !blocked && (!d->aMouseNormal || !d->aMouseNormal->isChecked())) {
             return QAbstractScrollArea::viewportEvent(e);
         }

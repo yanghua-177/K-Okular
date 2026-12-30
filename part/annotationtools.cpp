@@ -142,6 +142,21 @@ QRect SmoothPathEngine::event(EventType type, Button button, Modifiers modifiers
             const auto prev = points.constLast();
             const QPointF b(prev.x * xScale, prev.y * yScale);
             dirty |= QRectF(b, QSizeF(1, 1));
+            // Keep the last accepted tip as the anchor. Subpixel motion must
+            // accumulate, and synthetic corner points must not enter the filter.
+            if (type == Move && !modifiers.fixedInk && QPointF::dotProduct(current - b, current - b) < 1.0) {
+                const double peak = points.size() == 1 ? target : 0.60 * target + 0.40 * widths.at(widths.size() - 2);
+                if (peak <= widths.constLast()) {
+                    return {};
+                }
+                widths.last() = peak;
+                // The tip width paints the entire incoming segment.
+                if (points.size() > 1) {
+                    const auto &a = points.at(points.size() - 2);
+                    dirty |= QRectF(QPointF(a.x * xScale, a.y * yScale), QSizeF(1, 1));
+                }
+                return dirty.toAlignedRect().adjusted(-pad, -pad, pad, pad);
+            }
             // A zero-pressure release sometimes reports the first hover coordinate.
             // Do not extend a finished stroke toward the next character.
             const bool useEnd = type != Release || modifiers.pressure > 0 || QLineF(b, current).length() <= 2.0;

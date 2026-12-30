@@ -123,6 +123,7 @@ private Q_SLOTS:
     void testOpenAtPage();
     void testForwardBackwardNavigation();
     void testTabletProximityBehavior();
+    void testPenSamplingAndErase();
     void testOpenPrintPreview();
     void testMouseModeMenu();
     void testFullScreenRequest();
@@ -2430,6 +2431,39 @@ void PartTest::testForwardBackwardNavigation()
     // Go back to page B
     QVERIFY(QMetaObject::invokeMethod(&part, "slotHistoryNext"));
     QCOMPARE(part.m_document->viewport().pageNumber, targetPageB);
+}
+
+void PartTest::testPenSamplingAndErase()
+{
+    Okular::Part part(nullptr, QVariantList{});
+    QVERIFY(openDocument(&part, QStringLiteral(KDESRCDIR "data/file1.pdf")));
+    part.widget()->show();
+    const auto *page = part.m_document->page(0);
+    QTRY_VERIFY(page->hasPixmap(part.m_pageView));
+    auto *view = part.m_pageView->viewport();
+    const int before = page->annotations().size();
+    QPointingDevice pen(QStringLiteral("test"), 42, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen, QInputDevice::Capability::All, 3, 3);
+    const auto send = [&](QEvent::Type type, double x, double pressure, bool erase = false) {
+        const QPointF pos = view->rect().center() + QPointF(x, 0);
+        const auto buttons = erase ? Qt::LeftButton | Qt::RightButton : Qt::MouseButtons(Qt::LeftButton);
+        QTabletEvent event(type, &pen, pos, view->mapToGlobal(pos), pressure, 0, 0, 0, 0, 0, Qt::NoModifier,
+                           type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton, type == QEvent::TabletRelease ? Qt::NoButton : buttons);
+        QApplication::sendEvent(view, &event);
+    };
+    send(QEvent::TabletPress, 0, 0.2);
+    send(QEvent::TabletMove, 0.25, 1);
+    send(QEvent::TabletMove, 0.5, 0.1);
+    send(QEvent::TabletMove, 12, 0.5);
+    send(QEvent::TabletRelease, 24, 0.5);
+    QCOMPARE(page->annotations().size(), before + 1);
+    auto *ink = dynamic_cast<InkAnnotation *>(page->annotations().last());
+    QVERIFY(ink);
+    QCOMPARE(ink->inkPaths().first().size(), 3);
+    send(QEvent::TabletPress, 12, 1, true);
+    send(QEvent::TabletRelease, 12, 0, true);
+    QCOMPARE(page->annotations().size(), before);
+    part.m_document->undo();
+    QCOMPARE(page->annotations().size(), before + 1);
 }
 
 void PartTest::testTabletProximityBehavior()
