@@ -30,6 +30,7 @@ ecm_target_qml_sources(okularkirigami SOURCES
     ui/CertificateViewerPage.qml
     ui/Main.qml
     ui/MainView.qml
+    ui/ReadingStrip.qml
     ui/OkularDrawer.qml
     ui/TableOfContents.qml
     ui/Thumbnails.qml

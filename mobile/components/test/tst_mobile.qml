@@ -21,6 +21,10 @@ Item {
         document: doc
     }
 
+    Connections {
+        target: view.page
+        function onFrameReady() { ink.clearPreview() }
+    }
     TestCase {
         name: "MobileReader"
         when: windowShown
@@ -37,6 +41,76 @@ Item {
             ink.tool = InkLayer.Pan
             view.fit(false)
             wait(100)
+        }
+
+        // file2.pdf has two black text lines near the top left. Sample the
+        // displayed pixels, including the interval before the new raster arrives.
+        function hasTextPixels() {
+            const image = grabImage(view)
+            // QtTest may crop a device-pixel window grab to the logical item size.
+            const scale = Math.max(image.width / view.width, view.Screen.devicePixelRatio)
+            for (let y = Math.floor(62 * scale); y < Math.min(image.height, 187 * scale); y += 2)
+                for (let x = Math.floor(62 * scale); x < Math.min(image.width, 210 * scale); x += 2)
+                    if (image.red(x, y) < 150 && image.green(x, y) < 150) return true
+            return false
+        }
+
+        function test_frameContinuity() {
+            tryVerify(hasTextPixels)
+            for (const factor of [1.45, 1 / 1.45]) {
+                view.zoom(factor, 0, 0)
+                for (let i = 0; i < 14; ++i) {
+                    wait(20)
+                    verify(hasTextPixels(), "Blank zoom frame " + i)
+                }
+            }
+            ink.tool = InkLayer.Pen
+            mouseDrag(ink, 170, 240, 130, 35)
+            verify(doc.canUndo)
+            for (let i = 0; i < 14; ++i) {
+                wait(20)
+                verify(hasTextPixels(), "Blank annotation frame " + i)
+            }
+            doc.undo()
+            tryVerify(hasTextPixels)
+        }
+
+        function test_marks() {
+            for (const tool of [InkLayer.Line, InkLayer.Arrow, InkLayer.Box, InkLayer.Oval,
+                                InkLayer.Highlight, InkLayer.Underline, InkLayer.Strike, InkLayer.Squiggle, InkLayer.Polygon]) {
+                ink.tool = tool
+                if (tool === InkLayer.Polygon) {
+                    mouseClick(ink, 70, 75)
+                    mouseClick(ink, 210, 80)
+                    mouseClick(ink, 150, 200)
+                    verify(ink.polygonPending)
+                    ink.finishPolygon()
+                } else {
+                    mouseDrag(ink, 70, 75, 65, tool >= InkLayer.Highlight ? 6 : 60)
+                }
+                verify(doc.canUndo, "Create tool " + tool)
+                ink.tool = InkLayer.Area
+                mouseDrag(ink, 45, 50, 200, 185)
+                doc.undo()
+                verify(doc.canUndo, "Erase tool " + tool)
+                doc.undo()
+                verify(!doc.canUndo)
+            }
+        }
+
+        function test_labels() {
+            for (const tool of [InkLayer.Note, InkLayer.FreeText, InkLayer.Stamp]) {
+                ink.tool = tool
+                ink.label = tool === InkLayer.Stamp ? "Draft" : "Mobile annotation"
+                mouseClick(ink, 100, 180)
+                verify(doc.canUndo)
+                if (tool !== InkLayer.Stamp) verify(doc.pageNotes().includes(ink.label))
+                doc.undo()
+                verify(!doc.canUndo)
+                doc.redo()
+                verify(doc.canUndo)
+                doc.undo()
+            }
         }
 
         function test_navigation() {

@@ -109,6 +109,7 @@ public:
     bool modified() const { return !m_document->isHistoryClean(); }
     Q_INVOKABLE void undo() { m_document->undo(); }
     Q_INVOKABLE void redo() { m_document->redo(); }
+    Q_INVOKABLE QStringList pageNotes() const;
     Q_INVOKABLE bool saveCopy(const QUrl &destination);
     explicit DocumentItem(QObject *parent = nullptr);
     ~DocumentItem() override;

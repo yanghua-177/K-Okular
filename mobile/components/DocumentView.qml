@@ -30,6 +30,17 @@ QQC2.ScrollView {
     readonly property real ratio: mouseArea.currPageDelegate.pageRatio || 1
     readonly property real minimumWidth: Math.min(flick.width, flick.height * ratio)
 
+    readonly property real relativeZoom: page.width / Math.max(1, flick.width)
+    readonly property real scrollX: flick.contentX / Math.max(1, flick.contentWidth)
+    readonly property real scrollY: flick.contentY / Math.max(1, flick.contentHeight)
+
+    function restore(whole, scale, x, y) {
+        fit(whole)
+        if (!whole && scale > 1) zoom(scale, 0, 0)
+        flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, x * flick.contentWidth))
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, y * flick.contentHeight))
+    }
+
     function fit(whole) {
         wholePage = whole
         resizeTimer.stop()

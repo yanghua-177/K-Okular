@@ -17,6 +17,7 @@
 #include <QJniObject>
 #endif
 
+#include <core/annotations.h>
 #include <core/bookmarkmanager.h>
 #include <core/document_p.h>
 #include <core/page.h>
@@ -57,6 +58,19 @@ bool DocumentItem::canAnnotate() const
 {
     return isOpened() && m_document->isAllowed(Okular::AllowNotes)
         && m_document->canSaveChanges(Okular::Document::SaveAnnotationsCapability);
+}
+
+QStringList DocumentItem::pageNotes() const
+{
+    QStringList notes;
+    if (isOpened() && currentPage() >= 0 && currentPage() < pageCount()) {
+        for (const auto *ann : m_document->page(currentPage())->annotations()) {
+            if (ann->subType() == Okular::Annotation::AText && !(ann->flags() & Okular::Annotation::Hidden)) {
+                notes.append(ann->contents());
+            }
+        }
+    }
+    return notes;
 }
 
 bool DocumentItem::saveCopy(const QUrl &destination)

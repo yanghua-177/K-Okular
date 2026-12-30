@@ -21,7 +21,9 @@
 #include "gui/priorities.h"
 #include "settings.h"
 
-#define REDRAW_TIMEOUT 250
+#include <cmath>
+
+static constexpr int REDRAW_TIMEOUT = 45;
 
 PageItem::PageItem(QQuickItem *parent)
     : QQuickItem(parent)
@@ -38,6 +40,15 @@ PageItem::PageItem(QQuickItem *parent)
     m_redrawTimer->setInterval(REDRAW_TIMEOUT);
     m_redrawTimer->setSingleShot(true);
     connect(m_redrawTimer, &QTimer::timeout, this, &PageItem::requestPixmap);
+    connect(this, &QQuickItem::visibleChanged, this, [this]() {
+        if (isVisible()) {
+            m_redrawTimer->start();
+        } else {
+            m_redrawTimer->stop();
+            m_buffer = {};
+            update();
+        }
+    });
     connect(this, &QQuickItem::windowChanged, m_redrawTimer, [this]() { m_redrawTimer->start(); });
 }
 
@@ -96,12 +107,16 @@ void PageItem::setDocument(DocumentItem *doc)
     }
 
     m_page = nullptr;
-    disconnect(doc, nullptr, this, nullptr);
+    if (m_documentItem) {
+        disconnect(m_documentItem, nullptr, this, nullptr);
+        disconnect(m_isThumbnail ? m_documentItem->thumbnailObserver() : m_documentItem->pageviewObserver(), nullptr, this, nullptr);
+        disconnect(m_documentItem->document()->bookmarkManager(), nullptr, this, nullptr);
+    }
     m_documentItem = doc;
     Observer *observer = m_isThumbnail ? m_documentItem.data()->thumbnailObserver() : m_documentItem.data()->pageviewObserver();
     connect(observer, &Observer::pageChanged, this, &PageItem::pageHasChanged);
     connect(doc->document()->bookmarkManager(), &Okular::BookmarkManager::bookmarksChanged, this, &PageItem::checkBookmarksChanged);
-    setPageNumber(0);
+    setPageNumber(qMax(0, m_viewPort.pageNumber));
     Q_EMIT documentChanged();
     m_redrawTimer->start();
 
@@ -115,11 +130,14 @@ int PageItem::pageNumber() const
 
 void PageItem::setPageNumber(int number)
 {
-    if ((m_page && m_viewPort.pageNumber == number) || !m_documentItem || !m_documentItem.data()->isOpened() || number < 0) {
+    if ((m_page && m_viewPort.pageNumber == number) || number < 0) {
         return;
     }
 
     m_viewPort.pageNumber = number;
+    if (!m_documentItem || !m_documentItem->isOpened()) {
+        return;
+    }
     refreshPage();
     Q_EMIT pageNumberChanged();
     checkBookmarksChanged();
@@ -127,6 +145,9 @@ void PageItem::setPageNumber(int number)
 
 void PageItem::refreshPage()
 {
+    // Never carry a frame across pages or documents, even at the same size.
+    m_buffer = {};
+    update();
     if (uint(m_viewPort.pageNumber) < m_documentItem.data()->document()->pages()) {
         m_page = m_documentItem.data()->document()->page(m_viewPort.pageNumber);
     } else {
@@ -256,102 +277,105 @@ void PageItem::removeBookmark(const QString &bookmark)
 // Reimplemented
 void PageItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
-    if (newGeometry.size().isEmpty()) {
-        return;
-    }
-
-    bool changed = false;
-    if (newGeometry.size() != oldGeometry.size()) {
-        changed = true;
-        m_redrawTimer->start();
-    }
-
     QQuickItem::geometryChange(newGeometry, oldGeometry);
-
-    if (changed) {
-        // Why aren't they automatically emitted?
-        Q_EMIT widthChanged();
-        Q_EMIT heightChanged();
+    if (newGeometry.size() != oldGeometry.size() && !newGeometry.isEmpty()) {
+        // Resize the existing texture immediately, independently of PDF rendering.
+        update();
+        m_redrawTimer->start();
     }
 }
 
-QSGNode *PageItem::updatePaintNode(QSGNode *node, QQuickItem::UpdatePaintNodeData * /*data*/)
+QSGNode *PageItem::updatePaintNode(QSGNode *node, QQuickItem::UpdatePaintNodeData *)
 {
     if (!window() || m_buffer.isNull()) {
         delete node;
         return nullptr;
     }
-    QSGSimpleTextureNode *n = static_cast<QSGSimpleTextureNode *>(node);
-    if (!n) {
-        n = new QSGSimpleTextureNode();
-        n->setOwnsTexture(true);
+    auto *n = static_cast<QSGSimpleTextureNode *>(node);
+    if (m_textureDirty || !n) {
+        auto *texture = window()->createTextureFromImage(m_buffer);
+        if (!texture) {
+            return n;
+        }
+        if (!n) {
+            n = new QSGSimpleTextureNode();
+            n->setOwnsTexture(true);
+            n->setFiltering(QSGTexture::Linear);
+        }
+        n->setTexture(texture);
+        m_textureDirty = false;
     }
-
-    n->setTexture(window()->createTextureFromImage(m_buffer));
     n->setRect(boundingRect());
     return n;
 }
 
+QSize PageItem::renderSize() const
+{
+    if (!window() || !(width() > 0 && height() > 0) || !qIsFinite(width()) || !qIsFinite(height())) {
+        return {};
+    }
+    // A full-page PDF image, its replacement and the GPU texture coexist.
+    // Bound the raster, not the logical page or the annotation coordinates.
+    const qreal scale = std::min({window()->effectiveDevicePixelRatio(), 4096.0 / qMax(width(), height()),
+                                  std::sqrt(6000000.0 / (width() * height()))});
+    return QSize(qMax(1, qRound(width() * scale)), qMax(1, qRound(height() * scale)));
+}
+
 void PageItem::requestPixmap()
 {
-    if (!m_documentItem || !m_page || !window() || width() <= 0 || height() < 0) {
-        if (!m_buffer.isNull()) {
-            m_buffer = QImage();
-            update();
-        }
+    const QSize size = renderSize();
+    if (!isVisible() || !m_documentItem || !m_page || size.isEmpty()) {
         return;
     }
-
-    Observer *observer = m_isThumbnail ? m_documentItem.data()->thumbnailObserver() : m_documentItem.data()->pageviewObserver();
-    const int priority = m_isThumbnail ? THUMBNAILS_PRIO : PAGEVIEW_PRIO;
-
-    const qreal dpr = window()->devicePixelRatio();
-
-    // Here we want to request the pixmap for the page, but it may happen that the page
-    // already has the pixmap, thus requestPixmaps would not trigger pageHasChanged
-    // and we would not call paint. Always call paint, if we don't have a pixmap
-    // it's a noop. Requesting a page that already has a pixmap is also
-    // almost a noop.
-    // Ideally we would do one or the other but for now this is good enough
-    paint();
-    {
-        auto request = new Okular::PixmapRequest(observer, m_viewPort.pageNumber, width(), height(), dpr, priority, Okular::PixmapRequest::Asynchronous);
-        request->setNormalizedRect(Okular::NormalizedRect(0, 0, 1, 1));
-        const Okular::Document::PixmapRequestFlag prf = Okular::Document::NoOption;
-        m_documentItem.data()->document()->requestPixmaps({request}, prf);
+    auto *observer = m_isThumbnail ? m_documentItem->thumbnailObserver() : m_documentItem->pageviewObserver();
+    if (m_page->hasPixmap(observer, size.width(), size.height())) {
+        paint();
+        return;
     }
+    auto *request = new Okular::PixmapRequest(observer, pageNumber(), size.width(), size.height(), 1,
+                                              m_isThumbnail ? THUMBNAILS_PRIO : PAGEVIEW_PRIO, Okular::PixmapRequest::Asynchronous);
+    request->setNormalizedRect(Okular::NormalizedRect(0, 0, 1, 1));
+    m_documentItem->document()->requestPixmaps({request}, Okular::Document::NoOption);
 }
 
 void PageItem::paint()
 {
-    Observer *observer = m_isThumbnail ? m_documentItem.data()->thumbnailObserver() : m_documentItem.data()->pageviewObserver();
-    const int flags = PagePainter::Accessibility | PagePainter::Highlights | PagePainter::Annotations;
-
-    const qreal dpr = window()->devicePixelRatio();
-    const QRect limits(QPoint(0, 0), QSize(width() * dpr, height() * dpr));
-    QPixmap pix(limits.size());
-    pix.setDevicePixelRatio(dpr);
-    QPainter p(&pix);
-    p.setRenderHint(QPainter::Antialiasing, false);
-    PagePainter::paintPageOnPainter(&p, m_page, observer, flags, width(), height(), limits);
-    p.end();
-
-    m_buffer = pix.toImage();
-
+    const QSize size = renderSize();
+    if (!isVisible() || !m_documentItem || !m_page || size.isEmpty()) {
+        return;
+    }
+    auto *observer = m_isThumbnail ? m_documentItem->thumbnailObserver() : m_documentItem->pageviewObserver();
+    // PagePainter draws a white placeholder for missing pixels. Ignore partial
+    // renders and late completions for an earlier zoom instead of publishing it.
+    if (!m_page->hasPixmap(observer, size.width(), size.height())) {
+        return;
+    }
+    QImage next(size, QImage::Format_ARGB32_Premultiplied);
+    if (next.isNull()) {
+        return;
+    }
+    QPainter painter(&next);
+    PagePainter::paintPageOnPainter(&painter, m_page, observer,
+        PagePainter::Accessibility | PagePainter::Highlights | PagePainter::Annotations,
+        size.width(), size.height(), next.rect());
+    painter.end();
+    m_buffer.swap(next);
+    m_textureDirty = true;
+    m_redrawTimer->stop();
+    Q_EMIT frameReady();
     update();
 }
 
-// Protected slots
 void PageItem::pageHasChanged(int page, int flags)
 {
-    if (m_viewPort.pageNumber == page) {
-        if (flags == Okular::DocumentObserver::BoundingBox) {
-            // skip bounding box updates
-            // kDebug() << "32" << m_page->boundingBox();
-        } else if (flags == Okular::DocumentObserver::Pixmap) {
-            // if pixmaps have updated, just repaint .. don't bother updating pixmaps AGAIN
-            paint();
-        } else {
+    if (page != pageNumber() || !m_page || !m_documentItem) {
+        return;
+    }
+    if (flags & Okular::DocumentObserver::Pixmap) {
+        paint();
+    } else if (flags & (Okular::DocumentObserver::Annotations | Okular::DocumentObserver::Highlights)) {
+        // Coalesce bursts. Poppler also queues a forced refresh for native annotations.
+        if (!m_redrawTimer->isActive()) {
             m_redrawTimer->start();
         }
     }
@@ -398,11 +422,6 @@ void PageItem::setIsThumbnail(bool thumbnail)
     }
 
     m_isThumbnail = thumbnail;
-
-    /*
-    m_redrawTimer->setInterval(thumbnail ? 0 : REDRAW_TIMEOUT);
-    m_redrawTimer->setSingleShot(true);
-    */
 }
 
 #include "moc_pageitem.cpp"

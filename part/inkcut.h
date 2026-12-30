@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QLineF>
 #include <QPolygonF>
+#include <QPainterPath>
 #include <algorithm>
 #include <cmath>
 
@@ -30,6 +31,63 @@ inline bool slab(double a, double delta, double low, double high, double &lo, do
 inline QPointF pixel(const Okular::NormalizedPoint &p, const QRect &page)
 {
     return page.topLeft() + QPointF(p.x * page.width(), p.y * page.height());
+}
+
+// Shapes stay editable PDF objects. Use the same outline for hit testing and preview.
+inline QPainterPath shapeOutline(const Okular::Annotation *ann, const QRect &geometry, double stroke, bool &filled)
+{
+    QPainterPath path;
+    if (ann->subType() == Okular::Annotation::AGeom) {
+        const auto *geom = static_cast<const Okular::GeomAnnotation *>(ann);
+        const auto bounds = geom->transformedBoundingRectangle();
+        QRectF rect(geometry.x() + bounds.left * geometry.width(), geometry.y() + bounds.top * geometry.height(),
+                    (bounds.right - bounds.left) * geometry.width(), (bounds.bottom - bounds.top) * geometry.height());
+        const double inset = qMin(stroke / 2, qMin(rect.width(), rect.height()) / 3);
+        rect.adjust(inset, inset, -inset, -inset);
+        filled = geom->geometricalInnerColor().isValid() && geom->geometricalInnerColor().alpha() > 0;
+        if (geom->geometricalType() == Okular::GeomAnnotation::InscribedCircle) {
+            path.addEllipse(rect);
+        } else {
+            path.addRect(rect);
+        }
+        return path;
+    }
+
+    const auto *line = static_cast<const Okular::LineAnnotation *>(ann);
+    QPolygonF points;
+    for (const auto &point : line->transformedLinePoints()) {
+        points << InkCut::pixel(point, geometry);
+    }
+    if (points.size() < 2) {
+        return path;
+    }
+    path.addPolygon(points);
+    if (line->lineClosed()) {
+        path.closeSubpath();
+        filled = line->lineInnerColor().isValid() && line->lineInnerColor().alpha() > 0;
+    } else {
+        using Line = Okular::LineAnnotation;
+        const auto arrow = [&](const QPointF &tip, const QPointF &next, Line::TermStyle style) {
+            if (style != Line::OpenArrow && style != Line::ClosedArrow) {
+                return;
+            }
+            const QLineF axis(tip, next);
+            if (axis.isNull()) {
+                return;
+            }
+            const QPointF base = axis.pointAt(qMin(1., 6 * stroke / axis.length()));
+            const QPointF wing = QPointF(-axis.dy(), axis.dx()) * (3 * stroke / axis.length());
+            path.moveTo(base + wing);
+            path.lineTo(tip);
+            path.lineTo(base - wing);
+            if (style == Line::ClosedArrow) {
+                path.closeSubpath();
+            }
+        };
+        arrow(points.first(), points.at(1), line->lineStartStyle());
+        arrow(points.last(), points.at(points.size() - 2), line->lineEndStyle());
+    }
+    return path;
 }
 
 inline bool touches(const Okular::InkAnnotation *ink, const QRect &page, const QRectF &box)

@@ -127,6 +127,7 @@ Q_SIGNALS:
     void documentChanged();
     void pageNumberChanged();
     void bookmarkedChanged();
+    void frameReady();
     void bookmarksChanged();
 
 protected:
@@ -139,6 +140,7 @@ private Q_SLOTS:
     void contentYChanged();
 
 private:
+    QSize renderSize() const;
     void paint();
     void refreshPage();
 
@@ -150,6 +152,7 @@ private:
     QPointer<QQuickItem> m_flickable;
     Okular::DocumentViewport m_viewPort;
     QImage m_buffer;
+    bool m_textureDirty = false;
 };
 
 #endif
