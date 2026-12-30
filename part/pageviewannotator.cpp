@@ -29,8 +29,9 @@
 #include <QKeyEvent>
 #include <QStandardPaths>
 #include <QTabletEvent>
-#include <math.h>
+#include <cmath>
 #include <memory>
+#include <numbers>
 
 // local includes
 #include "annotationactionhandler.h"
@@ -497,7 +498,7 @@ public:
 
         // Constrain to 15° steps, except first point of course.
         if (modifiers.constrainRatioAndAngle && !points.isEmpty()) {
-            const Okular::NormalizedPoint constrainedPoint = constrainAngle(points.constLast(), nX, nY, xScale, yScale, M_PI / 12.);
+            const Okular::NormalizedPoint constrainedPoint = constrainAngle(points.constLast(), nX, nY, xScale, yScale, std::numbers::pi / 12.);
             nX = constrainedPoint.x;
             nY = constrainedPoint.y;
         }

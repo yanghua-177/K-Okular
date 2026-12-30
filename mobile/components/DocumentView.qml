@@ -24,6 +24,42 @@ QQC2.ScrollView {
     signal urlOpened
 
     clip: true
+    property bool writing: false
+    property bool wholePage: false
+    readonly property bool zoomed: flick.contentWidth > flick.width + 1
+    readonly property real ratio: mouseArea.currPageDelegate.pageRatio || 1
+    readonly property real minimumWidth: Math.min(flick.width, flick.height * ratio)
+
+    function fit(whole) {
+        wholePage = whole
+        resizeTimer.stop()
+        if (!(ratio > 0 && isFinite(ratio) && flick.width > 0 && flick.height > 0)) return
+        const w = whole ? minimumWidth : flick.width
+        flick.contentWidth = flick.width
+        flick.contentHeight = Math.max(flick.height, w / ratio)
+        flick.contentX = flick.contentY = 0
+    }
+
+    function zoom(factor, x = flick.width / 2, y = flick.height / 2) {
+        if (writing || !document.opened || !(page.width > 0)) return
+        resizeTimer.stop()
+        const w = Math.max(minimumWidth, Math.min(flick.width * 4, page.width * factor))
+        wholePage = w <= minimumWidth
+        const oldX = (flick.contentX + x - page.x) / page.width
+        const oldY = (flick.contentY + y - page.y) / page.height
+        flick.contentWidth = Math.max(flick.width, w)
+        flick.contentHeight = Math.max(flick.height, w / ratio)
+        flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, (flick.contentWidth - w) / 2 + oldX * w - x))
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, (flick.contentHeight - w / ratio) / 2 + oldY * w / ratio - y))
+    }
+
+    function turn(delta) {
+        const target = document.currentPage + delta
+        if (!writing && !switchAnimation.running && target >= 0 && target < document.pageCount)
+            document.currentPage = target
+    }
+
+    onRatioChanged: resizeTimer.restart()
     
     //NOTE: on some themes it tries to set the flickable to interactive
     //but we need it always non interactive as we need to manage
@@ -33,63 +69,61 @@ QQC2.ScrollView {
         id: flick
         interactive: false
         onWidthChanged: resizeTimer.restart()
-        onHeightChanged: resizeTimer.restart()
-        
-        Component.onCompleted: {
-            flick.contentWidth = flick.width
-            flick.contentHeight = flick.width / mouseArea.currPageDelegate.pageRatio
+        onHeightChanged: {
+            // Hiding the header should keep the reader's position.
+            if (root.wholePage || resizeTimer.running || !(root.ratio > 0)) {
+                resizeTimer.restart()
+            } else {
+                contentHeight = Math.max(height, contentWidth / root.ratio)
+                returnToBounds()
+            }
         }
+
         Connections {
             target: root.document
             function onUrlChanged() {
+                root.wholePage = false
                 resizeTimer.restart()
                 root.urlOpened()
+            }
+            function onCurrentPageChanged() {
+                flick.contentX = flick.contentY = 0
             }
         }
         Timer {
             id: resizeTimer
-            interval: 250
-            onTriggered: {
-                flick.contentWidth = flick.width
-                flick.contentHeight = flick.width / mouseArea.currPageDelegate.pageRatio
-            }
+            interval: 80
+            onTriggered: root.fit(root.wholePage)
         }
 
         PinchArea {
             width: flick.contentWidth
             height: flick.contentHeight
-
-            property real initialWidth
-            property real initialHeight
-
-            onPinchStarted: {
-                initialWidth = mouseArea.currPageDelegate.implicitWidth * mouseArea.currPageDelegate.scaleFactor
-                initialHeight = mouseArea.currPageDelegate.implicitHeight * mouseArea.currPageDelegate.scaleFactor
-            }
-
-            onPinchUpdated: {
-                // adjust content pos due to drag
-                flick.contentX += pinch.previousCenter.x - pinch.center.x
-                flick.contentY += pinch.previousCenter.y - pinch.center.y
-
-                // resize content
-                //use the scale property during pinch, for speed reasons
-                if (initialHeight * pinch.scale > flick.height &&
-                    initialHeight * pinch.scale < flick.height * 3) {
-                    mouseArea.scale = pinch.scale;
+            property point pivot
+            onPinchStarted: pinch => {
+                if (root.writing) {
+                    pinch.accepted = false
+                    return
                 }
-                resizeTimer.stop();
-                flick.returnToBounds();
+                pivot = pinch.center
+                resizeTimer.stop()
+            }
+            onPinchUpdated: pinch => {
+                preview.xScale = preview.yScale = Math.max(root.minimumWidth / root.page.width,
+                    Math.min(flick.width * 4 / root.page.width, pinch.scale))
             }
             onPinchFinished: {
-                flick.resizeContent(Math.max(flick.width+1, initialWidth * mouseArea.scale), Math.max(flick.height, initialHeight * mouseArea.scale), pinch.center);
-                mouseArea.scale = 1;
-
-                resizeTimer.stop()
-                flick.returnToBounds();
+                const factor = preview.xScale
+                preview.xScale = preview.yScale = 1
+                root.zoom(factor, pivot.x - flick.contentX, pivot.y - flick.contentY)
             }
             MouseArea {
                 id: mouseArea
+                transform: Scale {
+                    id: preview
+                    origin.x: mouseArea.parent.pivot.x
+                    origin.y: mouseArea.parent.pivot.y
+                }
                 width: parent.width
                 height: parent.height
 
@@ -108,12 +142,13 @@ QQC2.ScrollView {
                     startMouseY = oldMouseY = pos.y;
                 }
                 onPositionChanged: (mouse) => {
+                    if (root.writing) return
                     var pos = mapToItem(flick, mouse.x, mouse.y);
 
                     flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY - (pos.y - oldMouseY)));
 
-                    if ((pos.x - oldMouseX > 0 && flick.atXBeginning) ||
-                        (pos.x - oldMouseX < 0 && flick.atXEnd)) {
+                    if (!root.zoomed && ((pos.x - oldMouseX > 0 && flick.atXBeginning) ||
+                        (pos.x - oldMouseX < 0 && flick.atXEnd))) {
                         currPageDelegate.x += pos.x - oldMouseX;
                         mouseArea.incrementing = currPageDelegate.x <= 0;
                     } else {
@@ -124,7 +159,9 @@ QQC2.ScrollView {
                     oldMouseY = pos.y;
                 }
                 onReleased: {
-                    if (root.document.currentPage > 0 &&
+                    if (root.writing) {
+                        resetAnim.running = true
+                    } else if (root.document.currentPage > 0 &&
                         currPageDelegate.x > width/6) {
                         switchAnimation.running = true;
                     } else if (root.document.currentPage < document.pageCount-1 &&
@@ -137,10 +174,7 @@ QQC2.ScrollView {
                 onCanceled: {
                     resetAnim.running = true;
                 }
-                onDoubleClicked: {
-                    flick.contentWidth = flick.width
-                    flick.contentHeight = flick.width / mouseArea.currPageDelegate.pageRatio
-                }
+                onDoubleClicked: root.fit(false)
                 onClicked: (mouse) => {
                     var pos = mapToItem(flick, mouse.x, mouse.y);
                     if (Math.abs(startMouseX - pos.x) < 20 &&
@@ -150,22 +184,11 @@ QQC2.ScrollView {
                 }
                 onWheel: (wheel) => {
                     if (wheel.modifiers & Qt.ControlModifier) {
-                        //generate factors between 0.8 and 1.2
-                        var factor = (((wheel.angleDelta.y / 120)+1) / 5 )+ 0.8;
-
-                        var newWidth = flick.contentWidth * factor;
-                        var newHeight = flick.contentHeight * factor;
-
-                        if (newWidth < flick.width || newHeight < flick.height ||
-                            newHeight > flick.height * 3) {
-                            return;
-                        }
-
-                        flick.resizeContent(newWidth, newHeight, Qt.point(wheel.x, wheel.y));
-                        flick.returnToBounds();
-                        resizeTimer.stop();
-                    } else {
-                        flick.contentY = Math.min(flick.contentHeight-flick.height, Math.max(0, flick.contentY - wheel.angleDelta.y));
+                        root.zoom(Math.pow(1.2, wheel.angleDelta.y / 120), wheel.x - flick.contentX, wheel.y - flick.contentY)
+                    } else if (!root.writing) {
+                        const delta = (wheel.pixelDelta.x === 0 && wheel.pixelDelta.y === 0) ? wheel.angleDelta : wheel.pixelDelta
+                        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY - delta.y))
+                        flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, flick.contentX - delta.x))
                     }
                 }
 

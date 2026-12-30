@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=K-Okular
+GenericName=PDF Reader and Annotator
+GenericName[zh_CN]=PDF 阅读与手写批注
+Exec=k-okular %U
+Icon=k-okular
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=PDF;Ink;Annotation;
+Keywords[zh_CN]=PDF;手写;批注;

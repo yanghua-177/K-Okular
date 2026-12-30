@@ -21,8 +21,8 @@ FormCard.FormCard {
     visible: !document.opened
 
     anchors.centerIn: parent
-    width: Math.max(Kirigami.Units.gridUnit * 24, parent.width - Kirigami.Units.gridUnit * 24)
-    height: Math.max(Math.min(parent.height * 0.9, Kirigami.Units.gridUnit * 40), parent.height - Kirigami.Units.gridUnit * 8)
+    width: Math.min(Kirigami.Units.gridUnit * 36, parent.width - 2 * Kirigami.Units.smallSpacing)
+    height: Math.min(parent.height - 2 * Kirigami.Units.smallSpacing, Kirigami.Units.gridUnit * 40)
 
     function saveRecentDocument(doc) {
         welcome.urlOpened(doc);

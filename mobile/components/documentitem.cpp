@@ -7,6 +7,9 @@
 #include "documentitem.h"
 
 #include <QMimeDatabase>
+#include <QTemporaryFile>
+#include <QSaveFile>
+#include <QDir>
 #include <QQmlEngine>
 
 #ifdef Q_OS_ANDROID
@@ -30,6 +33,9 @@ DocumentItem::DocumentItem(QObject *parent)
     qmlRegisterUncreatableType<SignatureModel>("org.kde.okular.private", 1, 0, "SignatureModel", QStringLiteral("Do not create objects of this type."));
     Okular::Settings::instance(QStringLiteral("okularproviderrc"));
     m_document = new Okular::Document(nullptr);
+    connect(m_document, &Okular::Document::canUndoChanged, this, &DocumentItem::historyChanged);
+    connect(m_document, &Okular::Document::canRedoChanged, this, &DocumentItem::historyChanged);
+    connect(m_document, &Okular::Document::undoHistoryCleanChanged, this, &DocumentItem::historyChanged);
     m_tocModel = new TOCModel(m_document, this);
     m_signaturesModel = new SignatureModel(m_document, this);
 
@@ -47,6 +53,53 @@ DocumentItem::~DocumentItem()
     delete m_document;
 }
 
+bool DocumentItem::canAnnotate() const
+{
+    return isOpened() && m_document->isAllowed(Okular::AllowNotes)
+        && m_document->canSaveChanges(Okular::Document::SaveAnnotationsCapability);
+}
+
+bool DocumentItem::saveCopy(const QUrl &destination)
+{
+    if (!canAnnotate() || destination.isEmpty() || destination == m_source) {
+        Q_EMIT error(tr("请选择新的 PDF 文件"), 4000);
+        return false;
+    }
+    QTemporaryFile scratch(QDir::tempPath() + QStringLiteral("/kokular-XXXXXX.pdf"));
+    if (!scratch.open()) {
+        Q_EMIT error(scratch.errorString(), 4000);
+        return false;
+    }
+    scratch.close();
+    QString message;
+    if (!m_document->saveChanges(scratch.fileName(), &message)) {
+        Q_EMIT error(message, 4000);
+        return false;
+    }
+    QFile input(scratch.fileName());
+    QSaveFile local(destination.toLocalFile());
+    QFile content(destination.toString(QUrl::FullyEncoded));
+    QFileDevice *out = destination.isLocalFile() ? static_cast<QFileDevice *>(&local) : &content;
+    if (!input.open(QIODevice::ReadOnly) || !out->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        Q_EMIT error(tr("无法写入 PDF，请选择其他位置"), 4000);
+        return false;
+    }
+    while (!input.atEnd()) {
+        const auto bytes = input.read(256 * 1024);
+        if (bytes.isEmpty() || out->write(bytes) != bytes.size()) {
+            Q_EMIT error(tr("保存未完成，请重试"), 4000);
+            return false;
+        }
+    }
+    if (destination.isLocalFile() ? !local.commit() : !content.flush()) {
+        Q_EMIT error(out->errorString(), 4000);
+        return false;
+    }
+    m_document->setHistoryClean(true);
+    Q_EMIT notice(tr("已保存 PDF 副本"), 3000);
+    return true;
+}
+
 void DocumentItem::setUrl(const QUrl &url)
 {
     openUrl(url, {});
@@ -54,8 +107,8 @@ void DocumentItem::setUrl(const QUrl &url)
 
 void DocumentItem::openUrl(const QUrl &url, const QString &password)
 {
+    m_source = url;
     m_document->closeDocument();
-    // TODO: password
     QMimeDatabase db;
 
     QUrl realUrl = url; // NOLINT(performance-unnecessary-copy-initialization) because of the ifdef below this can't be const &
@@ -67,7 +120,10 @@ void DocumentItem::openUrl(const QUrl &url, const QString &password)
 
     const QString path = realUrl.isLocalFile() ? realUrl.toLocalFile() : QStringLiteral("-");
 
-    const Okular::Document::OpenResult res = m_document->openDocument(path, realUrl, db.mimeTypeForUrl(realUrl), password);
+    const auto res = realUrl.isEmpty() ? Okular::Document::OpenError : m_document->openDocument(path, realUrl, db.mimeTypeForUrl(realUrl), password);
+    if (res == Okular::Document::OpenError && !url.isEmpty()) {
+        Q_EMIT error(tr("无法打开文件，请重新选择 PDF"), 4000);
+    }
 
     m_tocModel->clear();
     m_tocModel->fill(m_document->documentSynopsis());
@@ -105,7 +161,7 @@ QString DocumentItem::windowTitleForDocument() const
 {
     // If 'DocumentTitle' should be used, check if the document has one. If
     // either case is false, use the file name.
-    QString title = Okular::Settings::displayDocumentNameOrPath() == Okular::Settings::EnumDisplayDocumentNameOrPath::Path ? m_document->currentDocument().toDisplayString(QUrl::PreferLocalFile) : m_document->currentDocument().fileName();
+    QString title = Okular::Settings::displayDocumentNameOrPath() == Okular::Settings::EnumDisplayDocumentNameOrPath::Path ? m_source.toDisplayString(QUrl::PreferLocalFile) : m_source.fileName();
 
     if (Okular::Settings::displayDocumentTitle()) {
         const QString docTitle = m_document->metaData(QStringLiteral("DocumentTitle")).toString();
@@ -120,7 +176,7 @@ QString DocumentItem::windowTitleForDocument() const
 
 QUrl DocumentItem::url() const
 {
-    return m_document->currentDocument();
+    return m_source;
 }
 
 void DocumentItem::setCurrentPage(int page)
@@ -232,7 +288,7 @@ void DocumentItem::resetSearch()
 
 void DocumentItem::setPassword(const QString &password)
 {
-    openUrl(m_document->currentDocument(), password);
+    openUrl(m_source, password);
 }
 
 Okular::Document *DocumentItem::document()

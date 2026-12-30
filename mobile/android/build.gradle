@@ -59,8 +59,8 @@ android {
     defaultConfig {
         minSdkVersion qtMinSdkVersion
         targetSdkVersion qtTargetSdkVersion
-        applicationId "org.kde.okular.kirigami"
-        namespace "org.kde.okular.kirigami"
+        applicationId "org.kokular.preview"
+        namespace "org.kokular.preview"
         versionName ecmVersionName
         versionCode ecmVersionCode
         manifestPlaceholders = [versionName: ecmVersionName, versionCode: ecmVersionCode]

@@ -3,10 +3,8 @@ package org.kde.something;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.util.Log;
-import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.net.Uri;
-import android.app.Activity;
 
 import java.io.FileNotFoundException;
 
@@ -22,15 +20,15 @@ public class OpenFileActivity extends QtActivity
 
     public String contentUrlToFd(String url)
     {
-        if (Uri.parse(url).getScheme().equals("fd")) {
-            return url;
+        if (!ContentResolver.SCHEME_CONTENT.equals(Uri.parse(url).getScheme())) {
+            return "";
         }
 
         try {
             ContentResolver resolver = getBaseContext().getContentResolver();
             ParcelFileDescriptor fdObject = resolver.openFileDescriptor(Uri.parse(url), "r");
-            return "fd:///" + fdObject.detachFd();
-        } catch (FileNotFoundException e) {
+            return fdObject == null ? "" : "fd:///" + fdObject.detachFd();
+        } catch (FileNotFoundException | SecurityException e) {
             Log.e("Okular", "Cannot find file", e);
         }
         return "";
@@ -42,21 +40,8 @@ public class OpenFileActivity extends QtActivity
         if (uri == null)
             return;
 
-        if (!uri.getScheme().equals("file")) {
-            try {
-                ContentResolver resolver = getBaseContext().getContentResolver();
-                ParcelFileDescriptor fdObject = resolver.openFileDescriptor(uri, "r");
-                uri = Uri.parse("fd:///" + fdObject.detachFd());
-            } catch (Exception e) {
-                e.printStackTrace();
-
-                //TODO: emit warning that couldn't be opened
-                Log.e("Okular", "failed to open");
-                return;
-            }
-        }
-
-        Log.e("Okular", "opening url: " + uri.toString());
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
+            return;
         FileClass.openUri(uri.toString());
     }
 
@@ -67,7 +52,7 @@ public class OpenFileActivity extends QtActivity
 
         final String action = bundleIntent.getAction();
         Log.v("Okular", "Starting action: " + action);
-        if (action == "android.intent.action.VIEW") {
+        if (Intent.ACTION_VIEW.equals(action)) {
             displayUri(bundleIntent.getData());
         }
     }

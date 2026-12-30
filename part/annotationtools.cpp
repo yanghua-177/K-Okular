@@ -18,6 +18,7 @@
 #include "settings.h"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 AnnotatorEngine::AnnotatorEngine(const QDomElement &engineElement)
     : m_engineElement(engineElement)
@@ -390,7 +391,7 @@ void SmoothPathEngine::savePressurePaths(Okular::InkAnnotation *ink)
             // Repeat the first edge so flat caps leave no seam at the join.
             circle.reserve(sides + 2);
             for (int i = 0; i <= sides + 1; ++i) {
-                const double angle = 2 * M_PI * i / sides;
+                const double angle = 2 * std::numbers::pi * i / sides;
                 circle.append(Okular::NormalizedPoint(qBound(0.0, center.x + r * std::cos(angle) / pageWidth, 1.0),
                                                        qBound(0.0, center.y + r * std::sin(angle) / pageHeight, 1.0)));
             }

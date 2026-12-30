@@ -1,0 +1,97 @@
+name: K-Okular packages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Packages to build
+        type: choice
+        default: all
+        options: [all, linux, windows, android]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:26.04
+            format: deb
+          - image: fedora:45
+            format: rpm
+    container: ${{ matrix.image }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Ubuntu dependencies
+        if: matrix.format == 'deb'
+        run: |
+          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update
+          apt-get build-dep -y --no-install-recommends okular
+          apt-get install -y git ninja-build desktop-file-utils xvfb xauth xdotool dbus-x11 libglib2.0-bin qt6-base-private-dev
+      - name: Fedora dependencies
+        if: matrix.format == 'rpm'
+        run: |
+          dnf install -y dnf5-plugins rpm-build git ninja-build desktop-file-utils xorg-x11-server-Xvfb xorg-x11-xauth xdotool dbus-daemon glib2 qt6-qtbase-private-devel
+          dnf builddep -y okular
+      - uses: actions/checkout@v4
+      - name: Build, install and open PDF via desktop entry
+        run: bash packaging/linux/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k-okular-${{ matrix.format }}
+          path: packages/
+          if-no-files-found: error
+
+  windows:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Craft dependencies
+        shell: pwsh
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Dependencies
+      - name: Compile K-Okular
+        shell: pwsh
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Compile
+      - name: Package PDF runtime, verify ink round trip and launch GUI
+        shell: pwsh
+        run: ./packaging/windows/build-preview.ps1 -BuildRoot D:/kocraft -OutputDirectory preview -Stage Package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K-Okular-windows-x64-preview
+          path: preview/*
+          if-no-files-found: error
+
+  android:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify preview
+        run: |
+          sudo install -d -o 1000 -m 755 "$RUNNER_TEMP/android"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/android:/build" -w /src \
+            invent-registry.kde.org/sysadmin/ci-images/android-qt611:latest \
+            bash packaging/android/build.sh /build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K-Okular-android-arm64
+          path: ${{ runner.temp }}/android/preview/*.apk
+          if-no-files-found: error

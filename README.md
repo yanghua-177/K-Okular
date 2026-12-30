@@ -19,6 +19,20 @@ K-Okular 基于 KDE Okular，把手写放在 PDF 阅读和批注体验的中心�
 - 整笔、局部和区域擦除，支持删除形状批注及撤销重做。
 - 可折叠顶部栏、视图快捷菜单和按文档恢复阅读布局。
 
+## 统一源码与分平台打包
+
+开发只需检出 `main`。公共文档逻辑在 `core/`，桌面界面在 `part/` 和 `shell/`，移动界面在 `mobile/`。桌面和移动端都使用 `part/annotationtools.cpp` 和 `part/inkcut.h`，输入事件和重绘由各自界面处理。
+
+推送到 `main` 后，[K-Okular packages](.github/workflows/packages.yml) 从同一个提交并行构建下列包。在 GitHub Actions 手动运行时可选择 `all` 或单个平台。构建产物在对应运行的 Artifacts 中，工作流不会自动发布 Release。
+
+| 选择 | 构建环境 | 产物 | 打包入口 |
+| --- | --- | --- | --- |
+| linux | Ubuntu 26.04、Fedora 45 独立容器 | DEB、RPM | [build.sh](packaging/linux/build.sh) |
+| windows | Windows x64、MSVC、Craft | 便携 ZIP | [构建说明](packaging/windows/README.md) |
+| android | KDE Android Qt 镜像、Craft | ARM64 预览 APK | [build.sh](packaging/android/build.sh) |
+
+Linux 打包脚本会安装生成的包并验证桌面入口，限在一次性容器中使用。开发试跑请用下方命令。Android 预览包使用临时测试签名。
+
 ## 从源码构建
 
 需要支持 C++ 的工具链、CMake 3.22+、Qt 6.8+、KDE Frameworks 6.13+ 和 Extra CMake Modules。PDF 支持需要 Poppler 的 Qt 6 开发包。其余依赖见 CMake 配置输出和[上游构建说明](README.upstream.md#build-instructions)。

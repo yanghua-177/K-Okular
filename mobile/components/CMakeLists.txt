@@ -18,6 +18,8 @@ target_sources(okularplugin PRIVATE
     ${CMAKE_SOURCE_DIR}/gui/pagepainter.cpp
     ${CMAKE_SOURCE_DIR}/gui/debug_ui.cpp
     ${CMAKE_SOURCE_DIR}/gui/recentitemsmodel.cpp
+    inklayer.cpp
+    ${CMAKE_SOURCE_DIR}/part/annotationtools.cpp
     pageitem.cpp
     documentitem.cpp
     thumbnailitem.cpp
@@ -36,6 +38,7 @@ ecm_target_qml_sources(okularplugin PRIVATE PATH private SOURCES
     private/PageView.qml
 )
 
+target_include_directories(okularplugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(okularplugin PRIVATE
     Qt6::Quick
     Qt6::Qml
